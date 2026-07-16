@@ -1,28 +1,126 @@
 // ============================================================
 // APP.JSX — Frontend React — Buffet Vision IA
-// Design professionnel inspiré de la maquette mëdina Group
+// v2 : Wizard d'analyse station par station
+// - Fini l'upload massif de toutes les photos d'un coup
+// - On avance station par station (Soupes, Pizza, Pâtes, ...)
+// - Chaque station est analysée via /analyser-station
+// - Le rapport final est généré via /finaliser-analyse
+// - Garde-fou visuel si on dépasse 15 photos cumulées
 // ============================================================
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
+import { useEffect } from "react";
 import axios from "axios";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
 
+// ============================================================
+// LISTE DES STATIONS PAR TYPE DE BUFFET / CLASSEMENT
+// Doit rester synchronisée avec le dictionnaire STANDARDS
+// côté backend (main.py) — mêmes noms exacts de stations,
+// car nom_station est envoyé tel quel à l'API.
+// ============================================================
+const STATIONS = {
+  "petit-dejeuner": {
+    "4": [
+      "Charcuterie", "Fromage", "Confiture", "Beurre", "Yaourt", "Fruits",
+      "Viennoiserie", "Pain", "Jus frais", "Omelette", "Salades crudités",
+      "Assaisonnements", "Condiments", "Salades de fruits", "Jus concentrés",
+      "Cornflakes", "Cake", "Pain toast", "Oeufs à la coque", "Saucisse",
+      "Crêpes/Gaufres/Pancake", "Sorgho", "Fruits séchés", "Coin tunisien",
+      "Entrées chaudes", "Show cooking", "Sandwich corner"
+    ],
+    "5": [
+      "Charcuterie", "Fromage", "Confiture", "Compotes", "Beurre", "Yaourt",
+      "Fruits", "Viennoiserie", "Pain", "Jus frais", "Omelette",
+      "Salades crudités", "Salades composées", "Assaisonnements", "Condiments",
+      "Salades de fruits", "Cornflakes", "Cake", "Pain toast",
+      "Oeufs à la coque", "Saucisse", "Crêpes/Gaufres/Pancake", "Sorgho",
+      "Fruits séchés", "Coin tunisien", "Entrées chaudes", "Show cooking",
+      "Sandwich corner"
+    ]
+  },
+  "dejeuner": {
+    "4": [
+      "Soupes", "Entrées chaudes", "Suites", "Garnitures", "Show cooking",
+      "Grillades", "Spécialité tunisienne", "Plats végétariens", "Pizza",
+      "Pâtes", "Salades crudités", "Salades composées",
+      "Assaisonnements salades", "Condiments", "Fruits", "Pain", "Enfant",
+      "Pâtisserie", "Sandwich corner"
+    ],
+    "5": [
+      "Soupes", "Entrées chaudes", "Suites", "Garnitures", "Show cooking",
+      "Grillades", "Spécialité tunisienne", "Plats végétariens", "Pizza",
+      "Pâtes", "Salades crudités", "Salades composées",
+      "Assaisonnements salades", "Condiments", "Fruits", "Pain", "Enfant",
+      "Pâtisserie", "Sandwich corner"
+    ]
+  },
+  "diner": {
+    "4": [
+      "Soupes", "Entrées chaudes", "Suites", "Garnitures", "Découpage",
+      "Show cooking", "Grillades", "Spécialité tunisienne",
+      "Plats végétariens", "Pizza", "Pâtes", "Salades crudités",
+      "Salades composées", "Assaisonnements salades", "Condiments",
+      "Miroirs", "Fruits", "Pain", "Enfant", "Pâtisserie", "Sandwich corner"
+    ],
+    "5": [
+      "Soupes", "Entrées chaudes", "Suites", "Garnitures", "Découpage",
+      "Show cooking", "Grillades", "Spécialité tunisienne",
+      "Plats végétariens", "Pizza", "Pâtes", "Salades crudités",
+      "Salades composées", "Assaisonnements salades", "Condiments",
+      "Miroirs", "Fromage", "Fruits", "Pain", "Enfant", "Pâtisserie",
+      "Sandwich corner"
+    ]
+  }
+};
+
+// Seuil au-delà duquel on avertit l'utilisateur sur le rate limit IA
+const SEUIL_ALERTE_PHOTOS = 15;
+
 function App() {
 
   // ------------------------------------------------------------
-  // ÉTATS
+  // ÉTATS — NAVIGATION GÉNÉRALE
   // ------------------------------------------------------------
-  const [images, setImages] = useState([]);
-  const [apercus, setApercus] = useState([]);
+  const [vue, setVue] = useState("analyse");
+
+  // ------------------------------------------------------------
+  // ÉTATS — CONFIGURATION DE L'ANALYSE
+  // ------------------------------------------------------------
   const [typeBuffet, setTypeBuffet] = useState("petit-dejeuner");
   const [etoiles, setEtoiles] = useState("4");
-  const [resultat, setResultat] = useState(null);
-  const [chargement, setChargement] = useState(false);
+
+  // ------------------------------------------------------------
+  // ÉTATS — WIZARD STATION PAR STATION
+  // ------------------------------------------------------------
+  // etapeAnalyse : "config" (choix type/étoiles) → "wizard" (parcours
+  // des stations) → "resultat" (rapport final affiché)
+  const [etapeAnalyse, setEtapeAnalyse] = useState("config");
+  const [stationsListe, setStationsListe] = useState([]);
+  const [indexStation, setIndexStation] = useState(0);
+
+  // Photos uploadées, par nom de station : { "Soupes": { images: [...], apercus: [...] } }
+  const [photosParStation, setPhotosParStation] = useState({});
+
+  // Résultats déjà obtenus de l'IA, par nom de station
+  const [stationsAnalysees, setStationsAnalysees] = useState({});
+
+  const [chargementStation, setChargementStation] = useState(false);
+  const [chargementFinalisation, setChargementFinalisation] = useState(false);
   const [erreur, setErreur] = useState(null);
-  const [vue, setVue] = useState("analyse");
+
+  // ------------------------------------------------------------
+  // ÉTATS — RÉSULTAT FINAL
+  // ------------------------------------------------------------
+  const [resultat, setResultat] = useState(null);
+  const [apercusFinal, setApercusFinal] = useState([]); // photos aplaties, pour le PDF
+
+  // ------------------------------------------------------------
+  // ÉTATS — HISTORIQUE
+  // ------------------------------------------------------------
   const [historique, setHistorique] = useState([]);
   const [filtreType, setFiltreType] = useState("");
   const [filtreConformite, setFiltreConformite] = useState("");
@@ -30,7 +128,7 @@ function App() {
   const [filtreDateFin, setFiltreDateFin] = useState("");
   const [triColonne, setTriColonne] = useState("date");
   const [triOrdre, setTriOrdre] = useState("desc");
-  const [analyseDetail, setAnalyseDetail] = useState(null); // Pour la modal détail
+  const [analyseDetail, setAnalyseDetail] = useState(null);
 
   // ------------------------------------------------------------
   // HISTORIQUE
@@ -64,7 +162,7 @@ function App() {
   };
 
   // ------------------------------------------------------------
-  // TRI
+  // TRI HISTORIQUE
   // ------------------------------------------------------------
   const historiqueTrie = [...historique].sort((a, b) => {
     let valA = a[triColonne];
@@ -93,43 +191,145 @@ function App() {
   };
 
   // ------------------------------------------------------------
-  // GESTION IMAGES
+  // WIZARD — DÉMARRER L'ANALYSE (après choix type + étoiles)
   // ------------------------------------------------------------
-  const handleImages = (e) => {
-    const fichiers = Array.from(e.target.files);
-    setImages(prev => [...prev, ...fichiers]);
-    setApercus(prev => [...prev, ...fichiers.map(f => URL.createObjectURL(f))]);
-  };
-
-  const supprimerPhoto = (index) => {
-    setImages(images.filter((_, i) => i !== index));
-    setApercus(apercus.filter((_, i) => i !== index));
-  };
-
-  // ------------------------------------------------------------
-  // ANALYSE
-  // ------------------------------------------------------------
-  const analyser = async () => {
-    if (images.length === 0) return;
-    setChargement(true);
+  const demarrerWizard = () => {
+    const stations = STATIONS[typeBuffet]?.[etoiles] || [];
+    setStationsListe(stations);
+    setIndexStation(0);
+    setPhotosParStation({});
+    setStationsAnalysees({});
+    setResultat(null);
+    setApercusFinal([]);
     setErreur(null);
+    setEtapeAnalyse("wizard");
+  };
+
+  const recommencerAnalyse = () => {
+    setEtapeAnalyse("config");
+    setStationsListe([]);
+    setIndexStation(0);
+    setPhotosParStation({});
+    setStationsAnalysees({});
+    setResultat(null);
+    setApercusFinal([]);
+    setErreur(null);
+  };
+
+  // ------------------------------------------------------------
+  // WIZARD — GESTION DES PHOTOS DE LA STATION COURANTE
+  // ------------------------------------------------------------
+  const stationActuelle = stationsListe[indexStation];
+
+  const photosStationCourante = photosParStation[stationActuelle] || { images: [], apercus: [] };
+
+  // Total de photos déjà uploadées sur l'ensemble du parcours (toutes stations confondues)
+  const totalPhotosCumulees = Object.values(photosParStation)
+    .reduce((total, s) => total + s.images.length, 0);
+
+  const handleImagesStation = (e) => {
+    const fichiers = Array.from(e.target.files);
+    setPhotosParStation(prev => {
+      const actuel = prev[stationActuelle] || { images: [], apercus: [] };
+      return {
+        ...prev,
+        [stationActuelle]: {
+          images: [...actuel.images, ...fichiers],
+          apercus: [...actuel.apercus, ...fichiers.map(f => URL.createObjectURL(f))]
+        }
+      };
+    });
+  };
+
+  const supprimerPhotoStation = (index) => {
+    setPhotosParStation(prev => {
+      const actuel = prev[stationActuelle] || { images: [], apercus: [] };
+      return {
+        ...prev,
+        [stationActuelle]: {
+          images: actuel.images.filter((_, i) => i !== index),
+          apercus: actuel.apercus.filter((_, i) => i !== index)
+        }
+      };
+    });
+  };
+
+  // ------------------------------------------------------------
+  // WIZARD — ANALYSER LA STATION COURANTE
+  // ------------------------------------------------------------
+  const analyserStationCourante = async () => {
+    if (photosStationCourante.images.length === 0) return;
+    setChargementStation(true);
+    setErreur(null);
+
     const formData = new FormData();
-    images.forEach(img => formData.append("images", img));
+    photosStationCourante.images.forEach(img => formData.append("images", img));
     formData.append("type_buffet", typeBuffet);
     formData.append("etoiles", etoiles);
+    formData.append("nom_station", stationActuelle);
+
     try {
-      const response = await axios.post(
-
-
-        `http://127.0.0.1:8000/analyser`,  // Sans ?moteur=...
-        formData
-      );
-
-      setResultat(response.data);
+      const response = await axios.post(`http://127.0.0.1:8000/analyser-station`, formData);
+      setStationsAnalysees(prev => ({ ...prev, [stationActuelle]: response.data }));
     } catch (err) {
-      setErreur("Erreur lors de l'analyse. Vérifiez que le backend est bien lancé.");
+      setErreur(`Erreur lors de l'analyse de la station "${stationActuelle}". Vérifiez que le backend est bien lancé.`);
     } finally {
-      setChargement(false);
+      setChargementStation(false);
+    }
+  };
+
+  // ------------------------------------------------------------
+  // WIZARD — NAVIGATION ENTRE STATIONS
+  // ------------------------------------------------------------
+  const stationSuivante = () => {
+    if (indexStation < stationsListe.length - 1) {
+      setIndexStation(indexStation + 1);
+    } else {
+      finaliserAnalyse();
+    }
+  };
+
+  const stationPrecedente = () => {
+    if (indexStation > 0) setIndexStation(indexStation - 1);
+  };
+
+  const passerStation = () => {
+    // On ne crée pas d'entrée dans stationsAnalysees :
+    // le backend la comptera automatiquement comme "insuffisant / non photographiée"
+    stationSuivante();
+  };
+
+  const allerVersStation = (i) => {
+    setIndexStation(i);
+  };
+
+  // ------------------------------------------------------------
+  // WIZARD — FINALISER L'ANALYSE (toutes stations traitées)
+  // ------------------------------------------------------------
+  const finaliserAnalyse = async () => {
+    setChargementFinalisation(true);
+    setErreur(null);
+
+    const formData = new FormData();
+    formData.append("type_buffet", typeBuffet);
+    formData.append("etoiles", etoiles);
+    formData.append("stations_json", JSON.stringify(Object.values(stationsAnalysees)));
+
+    try {
+      const response = await axios.post(`http://127.0.0.1:8000/finaliser-analyse`, formData);
+      setResultat(response.data);
+
+      // Aplatir les photos de toutes les stations (dans l'ordre) pour le PDF
+      const photosAplaties = stationsListe.flatMap(
+        nom => (photosParStation[nom]?.apercus || [])
+      );
+      setApercusFinal(photosAplaties);
+
+      setEtapeAnalyse("resultat");
+    } catch (err) {
+      setErreur("Erreur lors de la finalisation du rapport. Vérifiez que le backend est bien lancé.");
+    } finally {
+      setChargementFinalisation(false);
     }
   };
 
@@ -147,7 +347,7 @@ function App() {
     conformes:    resultat.stations.filter(s => s.statut === "conforme").length,
     insuffisants: resultat.stations.filter(s => s.statut === "insuffisant").length,
     exces:        resultat.stations.filter(s => s.statut === "exces").length,
-} : null;
+  } : null;
 
   // ------------------------------------------------------------
   // EXPORT PDF D'UNE ANALYSE DE L'HISTORIQUE
@@ -187,12 +387,10 @@ function App() {
   const exporterPDF = () => {
     const doc = new jsPDF();
 
-    // Titre
     doc.setFontSize(20);
     doc.setTextColor(30, 58, 95);
     doc.text("Buffet Vision IA — Rapport de conformité", 14, 20);
 
-    // Informations générales
     doc.setFontSize(12);
     doc.setTextColor(0, 0, 0);
     doc.text(`Type de buffet : ${resultat.type_buffet}`, 14, 35);
@@ -200,7 +398,6 @@ function App() {
     doc.text(`Date : ${new Date().toLocaleDateString("fr-FR")}`, 14, 51);
     doc.text(`Photos analysées : ${resultat.nb_photos_analysees}`, 14, 59);
 
-    // Statut + score
     doc.setFontSize(14);
     doc.setTextColor(
       resultat.conformite_globale === "conforme" ? 22 : 220,
@@ -210,67 +407,55 @@ function App() {
     doc.text(`Conformité : ${resultat.conformite_globale.toUpperCase()}`, 14, 70);
     doc.text(`Score de conformité : ${resultat.score_conformite}%`, 14, 78);
 
-    // Observations
     doc.setFontSize(11);
     doc.setTextColor(100, 100, 100);
     doc.text(`Observations : ${resultat.observations}`, 14, 86, { maxWidth: 180 });
 
-   // --------------------------------------------------------
-// TOUTES LES PHOTOS DU BUFFET
-// Chaque photo est ajoutée sur une nouvelle page
-// --------------------------------------------------------
-let startY = 100;
-if (apercus.length > 0) {
-  doc.setFontSize(11);
-  doc.setTextColor(30, 58, 95);
-  doc.text(`Photos du buffet (${apercus.length}) :`, 14, startY);
-  startY += 5;
+    // --------------------------------------------------------
+    // TOUTES LES PHOTOS DU BUFFET (toutes stations confondues)
+    // --------------------------------------------------------
+    let startY = 100;
+    if (apercusFinal.length > 0) {
+      doc.setFontSize(11);
+      doc.setTextColor(30, 58, 95);
+      doc.text(`Photos du buffet (${apercusFinal.length}) :`, 14, startY);
+      startY += 5;
 
-  // Afficher les photos 2 par ligne
-  let x = 14;
-  let y = startY;
-  const largeur = 85;
-  const hauteur = 60;
-  const espacement = 5;
+      let x = 14;
+      let y = startY;
+      const largeur = 85;
+      const hauteur = 60;
+      const espacement = 5;
 
-  apercus.forEach((apercu, index) => {
-    try {
-      doc.addImage(apercu, "JPEG", x, y, largeur, hauteur);
+      apercusFinal.forEach((apercu, index) => {
+        try {
+          doc.addImage(apercu, "JPEG", x, y, largeur, hauteur);
+          doc.setFontSize(8);
+          doc.setTextColor(100, 100, 100);
+          doc.text(`Photo ${index + 1}`, x, y + hauteur + 4);
 
-      // Numéro de la photo
-      doc.setFontSize(8);
-      doc.setTextColor(100, 100, 100);
-      doc.text(`Photo ${index + 1}`, x, y + hauteur + 4);
-
-      // 2 photos par ligne
-      if (index % 2 === 0) {
-        x = 14 + largeur + espacement; // Passer à droite
-      } else {
-        x = 14;                         // Revenir à gauche
-        y += hauteur + 10;              // Descendre d'une ligne
-
-        // Nouvelle page si on dépasse
-        if (y > 250) {
-          doc.addPage();
-          y = 20;
+          if (index % 2 === 0) {
+            x = 14 + largeur + espacement;
+          } else {
+            x = 14;
+            y += hauteur + 10;
+            if (y > 250) {
+              doc.addPage();
+              y = 20;
+            }
+          }
+        } catch (e) {
+          console.error(`Erreur photo ${index + 1}`, e);
         }
+      });
+
+      startY = y + hauteur + 15;
+      if (startY > 220) {
+        doc.addPage();
+        startY = 20;
       }
-    } catch (e) {
-      console.error(`Erreur photo ${index + 1}`, e);
     }
-  });
 
-  // Ajuster startY après les photos pour le tableau
-  startY = y + hauteur + 15;
-
-  // Nouvelle page pour le tableau si nécessaire
-  if (startY > 220) {
-    doc.addPage();
-    startY = 20;
-  }
-}
-
-    // Tableau des stations
     autoTable(doc, {
       startY: startY,
       head: [["Station", "Présents", "Requis", "Manquants", "Supplémentaires", "Statut"]],
@@ -289,12 +474,11 @@ if (apercus.length > 0) {
       },
     });
 
-    // Pied de page
     doc.setFontSize(9);
     doc.setTextColor(150, 150, 150);
     doc.text("Généré par Buffet Vision IA — mëdina Group", 14, doc.internal.pageSize.height - 10);
     doc.save(`rapport-buffet-${new Date().toISOString().slice(0, 10)}.pdf`);
-};
+  };
 
   // ------------------------------------------------------------
   // EXPORT EXCEL
@@ -330,8 +514,8 @@ if (apercus.length > 0) {
     background: actif ? "#1e3a5f" : "white",
     color: actif ? "white" : "#374151",
     cursor: "pointer",
-    fontWeight: "700",       // ← plus gras
-    fontSize: "0.95rem",     // ← plus grand
+    fontWeight: "700",
+    fontSize: "0.95rem",
     transition: "all 0.2s"
   });
 
@@ -346,6 +530,24 @@ if (apercus.length > 0) {
     fontSize: "0.9rem"
   });
 
+  const btnAction = (variante, desactive) => ({
+    padding: "0.8rem 1.4rem",
+    borderRadius: "10px",
+    border: "none",
+    fontSize: "0.9rem",
+    fontWeight: "700",
+    cursor: desactive ? "not-allowed" : "pointer",
+    opacity: desactive ? 0.5 : 1,
+    background:
+      variante === "primaire" ? "linear-gradient(135deg, #1e3a5f, #2d6a9f)" :
+      variante === "succes" ? "#16a34a" :
+      variante === "neutre" ? "#f1f5f9" :
+      variante === "danger" ? "#fee2e2" : "#f1f5f9",
+    color:
+      variante === "primaire" || variante === "succes" ? "white" :
+      variante === "danger" ? "#dc2626" : "#374151",
+  });
+
   // ============================================================
   // RENDU
   // ============================================================
@@ -358,7 +560,6 @@ if (apercus.length > 0) {
       <div style={{ background: "white", borderBottom: "1px solid #e5e7eb", padding: "1rem 2rem" }}>
         <div style={{ maxWidth: "1300px", margin: "0 auto", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
 
-          {/* Logo stylé */}
           <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
             <span style={{ fontSize: "1.8rem" }}>🍽️</span>
             <div>
@@ -372,9 +573,8 @@ if (apercus.length > 0) {
             </div>
           </div>
 
-          {/* Navigation */}
           <div style={{ display: "flex", gap: "0.5rem" }}>
-            <button onClick={() => setVue("analyse")}
+            <button onClick={() => { setVue("analyse"); recommencerAnalyse(); }}
               style={{ padding: "0.6rem 1.5rem", background: vue === "analyse" ? "#1e3a5f" : "transparent", color: vue === "analyse" ? "white" : "#374151", border: vue === "analyse" ? "none" : "1px solid #d1d5db", borderRadius: "8px", cursor: "pointer", fontWeight: "600", fontSize: "0.9rem" }}>
               🔍 Nouvelle analyse
             </button>
@@ -390,12 +590,11 @@ if (apercus.length > 0) {
 
         {vue === "historique" ? (
           /* --------------------------------------------------------
-             VUE HISTORIQUE
+             VUE HISTORIQUE (inchangée)
           -------------------------------------------------------- */
           <div>
             <h2 style={{ color: "#1e3a5f", marginBottom: "1.5rem", fontSize: "1.4rem" }}>📋 Historique des analyses</h2>
 
-            {/* FILTRES */}
             <div style={{ background: "white", borderRadius: "12px", padding: "1.5rem", marginBottom: "1.5rem", boxShadow: "0 1px 4px rgba(0,0,0,0.06)", display: "flex", gap: "1rem", alignItems: "flex-end", flexWrap: "wrap" }}>
               <div>
                 <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "600", color: "#6b7280", marginBottom: "0.3rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>Type de buffet</label>
@@ -436,7 +635,6 @@ if (apercus.length > 0) {
               </button>
             </div>
 
-            {/* TABLEAU */}
             <div style={{ background: "white", borderRadius: "12px", overflow: "hidden", boxShadow: "0 1px 4px rgba(0,0,0,0.06)" }}>
               <div style={{ overflowX: "auto" }}>
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.88rem" }}>
@@ -499,24 +697,15 @@ if (apercus.length > 0) {
                             </td>
                             <td style={{ padding: "0.8rem" }}>
                               <div style={{ display: "flex", gap: "0.4rem" }}>
-                                {/* Bouton voir le détail */}
-                                <button
-                                  onClick={() => setAnalyseDetail(entry)}
-                                  title="Voir le détail"
+                                <button onClick={() => setAnalyseDetail(entry)} title="Voir le détail"
                                   style={{ background: "#eff6ff", color: "#2563eb", border: "none", borderRadius: "6px", padding: "0.3rem 0.6rem", cursor: "pointer", fontSize: "1rem" }}>
                                   👁️
                                 </button>
-                                {/* Bouton télécharger PDF */}
-                                <button
-                                  onClick={() => exporterPDFHistorique(entry)}
-                                  title="Télécharger PDF"
+                                <button onClick={() => exporterPDFHistorique(entry)} title="Télécharger PDF"
                                   style={{ background: "#f0fdf4", color: "#16a34a", border: "none", borderRadius: "6px", padding: "0.3rem 0.6rem", cursor: "pointer", fontSize: "1rem" }}>
                                   📄
                                 </button>
-                                {/* Bouton supprimer */}
-                                <button
-                                  onClick={() => supprimerAnalyse(entry.id)}
-                                  title="Supprimer"
+                                <button onClick={() => supprimerAnalyse(entry.id)} title="Supprimer"
                                   style={{ background: "#fee2e2", color: "#dc2626", border: "none", borderRadius: "6px", padding: "0.3rem 0.6rem", cursor: "pointer", fontSize: "1rem" }}>
                                   🗑️
                                 </button>
@@ -530,7 +719,6 @@ if (apercus.length > 0) {
                 </table>
               </div>
 
-              {/* Pied de tableau */}
               {historiqueTrie.length > 0 && (
                 <div style={{ padding: "0.8rem 1.5rem", background: "#f8faff", borderTop: "1px solid #e5e7eb", display: "flex", justifyContent: "space-between", fontSize: "0.85rem", color: "#6b7280" }}>
                   <span>Total : <strong>{historiqueTrie.length}</strong> analyse(s)</span>
@@ -546,121 +734,215 @@ if (apercus.length > 0) {
 
         ) : (
           /* --------------------------------------------------------
-             VUE ANALYSE
+             VUE ANALYSE — 3 étapes : config → wizard → résultat
           -------------------------------------------------------- */
           <div style={{ maxWidth: "850px", margin: "0 auto" }}>
-            <h2 style={{ color: "#1e3a5f", marginBottom: "1.5rem", fontSize: "1.5rem", fontWeight: "800", textAlign: "center" }}>Nouvelle Analyse</h2>
 
-            <div style={{ background: "white", borderRadius: "16px", padding: "2rem", boxShadow: "0 1px 4px rgba(0,0,0,0.08)", marginBottom: "1.5rem" }}>
+            {/* ====================================================
+                ÉTAPE 1 — CONFIGURATION (type de buffet + étoiles)
+            ==================================================== */}
+            {etapeAnalyse === "config" && (
+              <>
+                <h2 style={{ color: "#1e3a5f", marginBottom: "1.5rem", fontSize: "1.5rem", fontWeight: "800", textAlign: "center" }}>Nouvelle Analyse</h2>
 
-              {/* TYPE DE BUFFET — boutons radio style pills */}
-              <div style={{ marginBottom: "1.5rem" }}>
-                <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "700", color: "#1e3a5f", marginBottom: "0.6rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                  Type de buffet
-                </label>
-                <div style={{ display: "flex", gap: "0.6rem" }}>
-                  {[
-                    { val: "petit-dejeuner", label: "Petit-déjeuner" },
-                    { val: "dejeuner", label: "Déjeuner" },
-                    { val: "diner", label: "Dîner" },
-                  ].map(opt => (
-                    <button key={opt.val} onClick={() => setTypeBuffet(opt.val)} style={btnType(typeBuffet === opt.val)}>
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+                <div style={{ background: "white", borderRadius: "16px", padding: "2rem", boxShadow: "0 1px 4px rgba(0,0,0,0.08)", marginBottom: "1.5rem" }}>
 
-              {/* CLASSEMENT — boutons 4★ / 5★ */}
-              <div style={{ marginBottom: "1.5rem" }}>
-                <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "700", color: "#1e3a5f", marginBottom: "0.6rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                  Classement
-                </label>
-                <div style={{ display: "flex", gap: "0.6rem" }}>
-                  <button onClick={() => setEtoiles("4")} style={btnEtoile("4")}>4★</button>
-                  <button onClick={() => setEtoiles("5")} style={btnEtoile("5")}>5★</button>
-                </div>
-              </div>
-
-
-              {/* ZONE UPLOAD MULTI-PHOTOS */}
-              <div style={{ marginBottom: "1.5rem" }}>
-                <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "700", color: "#1e3a5f", marginBottom: "0.6rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                  Photos du buffet
-                </label>
-
-                {/* Grille de photos + bouton ajouter */}
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))", gap: "0.6rem" }}>
-                  {/* Photos déjà sélectionnées */}
-                  {apercus.map((apercu, index) => (
-                    <div key={index} style={{ position: "relative" }}>
-                      <img src={apercu} alt={`Photo ${index + 1}`}
-                        style={{ width: "100%", height: "100px", objectFit: "cover", borderRadius: "8px", border: "2px solid #93c5fd" }} />
-                      <span style={{ position: "absolute", top: "4px", left: "4px", background: "rgba(30,58,95,0.85)", color: "white", borderRadius: "10px", padding: "0.1rem 0.4rem", fontSize: "0.7rem", fontWeight: "600" }}>
-                        {index + 1}
-                      </span>
-                      <button onClick={() => supprimerPhoto(index)}
-                        style={{ position: "absolute", top: "4px", right: "4px", background: "#dc2626", color: "white", border: "none", borderRadius: "50%", width: "20px", height: "20px", cursor: "pointer", fontSize: "0.7rem", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                        ✕
-                      </button>
+                  <div style={{ marginBottom: "1.5rem" }}>
+                    <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "700", color: "#1e3a5f", marginBottom: "0.6rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                      Type de buffet
+                    </label>
+                    <div style={{ display: "flex", gap: "0.6rem" }}>
+                      {[
+                        { val: "petit-dejeuner", label: "Petit-déjeuner" },
+                        { val: "dejeuner", label: "Déjeuner" },
+                        { val: "diner", label: "Dîner" },
+                      ].map(opt => (
+                        <button key={opt.val} onClick={() => setTypeBuffet(opt.val)} style={btnType(typeBuffet === opt.val)}>
+                          {opt.label}
+                        </button>
+                      ))}
                     </div>
-                  ))}
-
-                  {/* Bouton + pour ajouter des photos — sans limite */}
-
-                  <div onClick={() => document.getElementById("fileInput").click()}
-                    style={{ height: "100px", border: "2px dashed #93c5fd", borderRadius: "8px", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", cursor: "pointer", background: "#f8faff", color: "#6b7280", gap: "0.3rem" }}>
-                    <span style={{ fontSize: "1.5rem" }}>+</span>
-                    <span style={{ fontSize: "0.75rem" }}>Ajouter</span>
                   </div>
+
+                  <div style={{ marginBottom: "1.5rem" }}>
+                    <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "700", color: "#1e3a5f", marginBottom: "0.6rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                      Classement
+                    </label>
+                    <div style={{ display: "flex", gap: "0.6rem" }}>
+                      <button onClick={() => setEtoiles("4")} style={btnEtoile("4")}>4★</button>
+                      <button onClick={() => setEtoiles("5")} style={btnEtoile("5")}>5★</button>
+                    </div>
+                  </div>
+
+                  <div style={{ background: "#f8faff", border: "1px solid #dbeafe", borderRadius: "10px", padding: "0.9rem 1.1rem", marginBottom: "1.5rem", fontSize: "0.85rem", color: "#1e3a5f" }}>
+                    ℹ️ L'analyse se fait <strong>station par station</strong> ({(STATIONS[typeBuffet]?.[etoiles] || []).length} stations pour ce buffet).
+                    Vous prendrez les photos de chaque station l'une après l'autre, pour rester dans les limites de l'IA et garder un rapport bien organisé.
+                  </div>
+
+                  <button onClick={demarrerWizard}
+                    style={{ width: "100%", padding: "1rem", background: "linear-gradient(135deg, #1e3a5f, #2d6a9f)", color: "white", border: "none", borderRadius: "10px", fontSize: "1rem", fontWeight: "600", cursor: "pointer", letterSpacing: "0.3px" }}>
+                    ▶️ Commencer l'analyse
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* ====================================================
+                ÉTAPE 2 — WIZARD STATION PAR STATION
+            ==================================================== */}
+            {etapeAnalyse === "wizard" && stationActuelle && (
+              <div>
+                {/* Indicateur de progression */}
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.8rem" }}>
+                  <h2 style={{ color: "#1e3a5f", fontSize: "1.3rem", fontWeight: "800", margin: 0 }}>
+                    Station {indexStation + 1} / {stationsListe.length}
+                  </h2>
+                  <span style={{ fontSize: "0.85rem", color: "#6b7280", fontWeight: "600" }}>
+                    {Object.keys(stationsAnalysees).length} station(s) analysée(s)
+                  </span>
                 </div>
 
-                <input id="fileInput" type="file" accept="image/*" multiple onChange={handleImages} style={{ display: "none" }} />
+                {/* Barre de progression */}
+                <div style={{ display: "flex", gap: "4px", marginBottom: "1.2rem" }}>
+                  {stationsListe.map((nom, i) => {
+                    const estAnalysee = !!stationsAnalysees[nom];
+                    const estActuelle = i === indexStation;
+                    return (
+                      <div key={nom} onClick={() => allerVersStation(i)} title={nom}
+                        style={{
+                          flex: 1, height: "8px", borderRadius: "4px", cursor: "pointer",
+                          background: estActuelle ? "#1e3a5f" : estAnalysee ? "#16a34a" : "#e5e7eb"
+                        }} />
+                    );
+                  })}
+                </div>
 
-                {apercus.length === 0 && (
-                  <p style={{ color: "#6b7280", fontSize: "0.85rem", marginTop: "0.5rem", fontWeight: "500" }}>
-                    Prenez plusieurs photos sous différents angles pour une meilleure détection
-                  </p>
+                {/* Avertissement rate limit si trop de photos cumulées */}
+                {totalPhotosCumulees >= SEUIL_ALERTE_PHOTOS && (
+                  <div style={{ background: "#fff7ed", border: "1px solid #fed7aa", padding: "0.9rem 1.1rem", borderRadius: "10px", color: "#c2410c", marginBottom: "1.2rem", fontSize: "0.85rem" }}>
+                    ⚠️ Vous approchez la limite de requêtes IA par minute ({totalPhotosCumulees} photos au total). L'analyse peut être un peu plus lente pour éviter les erreurs de saturation — c'est normal.
+                  </div>
                 )}
-              </div>
 
-              {/* BOUTON ANALYSER */}
-              <button onClick={analyser} disabled={images.length === 0 || chargement}
-                style={{ width: "100%", padding: "1rem", background: (images.length === 0 || chargement) ? "#94a3b8" : "linear-gradient(135deg, #1e3a5f, #2d6a9f)", color: "white", border: "none", borderRadius: "10px", fontSize: "1rem", fontWeight: "600", cursor: (images.length === 0 || chargement) ? "not-allowed" : "pointer", letterSpacing: "0.3px" }}>
-                {chargement ? `⏳ Analyse de ${images.length} photo(s) en cours...` : `🔍 Analyser le buffet`}
-              </button>
-            </div>
+                {/* Carte station */}
+                <div style={{ background: "white", borderRadius: "16px", padding: "2rem", boxShadow: "0 1px 4px rgba(0,0,0,0.08)", marginBottom: "1.5rem" }}>
+                  <h3 style={{ color: "#1e3a5f", fontSize: "1.15rem", fontWeight: "800", marginTop: 0, marginBottom: "1.2rem" }}>
+                    📸 Station : {stationActuelle}
+                  </h3>
 
-            {/* ERREUR */}
-            {erreur && (
-              <div style={{ background: "#fee2e2", border: "1px solid #fca5a5", padding: "1rem", borderRadius: "10px", color: "#dc2626", marginBottom: "1.5rem" }}>
-                ⚠️ {erreur}
+                  {/* Grille de photos + bouton ajouter */}
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))", gap: "0.6rem", marginBottom: "0.6rem" }}>
+                    {photosStationCourante.apercus.map((apercu, index) => (
+                      <div key={index} style={{ position: "relative" }}>
+                        <img src={apercu} alt={`Photo ${index + 1}`}
+                          style={{ width: "100%", height: "100px", objectFit: "cover", borderRadius: "8px", border: "2px solid #93c5fd" }} />
+                        <span style={{ position: "absolute", top: "4px", left: "4px", background: "rgba(30,58,95,0.85)", color: "white", borderRadius: "10px", padding: "0.1rem 0.4rem", fontSize: "0.7rem", fontWeight: "600" }}>
+                          {index + 1}
+                        </span>
+                        <button onClick={() => supprimerPhotoStation(index)}
+                          style={{ position: "absolute", top: "4px", right: "4px", background: "#dc2626", color: "white", border: "none", borderRadius: "50%", width: "20px", height: "20px", cursor: "pointer", fontSize: "0.7rem", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+
+                    <div onClick={() => document.getElementById("fileInputStation").click()}
+                      style={{ height: "100px", border: "2px dashed #93c5fd", borderRadius: "8px", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", cursor: "pointer", background: "#f8faff", color: "#6b7280", gap: "0.3rem" }}>
+                      <span style={{ fontSize: "1.5rem" }}>+</span>
+                      <span style={{ fontSize: "0.75rem" }}>Ajouter</span>
+                    </div>
+                  </div>
+
+                  <input id="fileInputStation" type="file" accept="image/*" multiple onChange={handleImagesStation} style={{ display: "none" }} />
+
+                  {photosStationCourante.apercus.length === 0 && (
+                    <p style={{ color: "#6b7280", fontSize: "0.85rem", marginTop: "0.3rem", fontWeight: "500" }}>
+                      Prenez une ou plusieurs photos de cette station, ou passez-la si elle n'est pas dressée aujourd'hui.
+                    </p>
+                  )}
+
+                  {/* Résultat inline une fois la station analysée */}
+                  {stationsAnalysees[stationActuelle] && (() => {
+                    const r = stationsAnalysees[stationActuelle];
+                    const c = couleurStatut(r.statut);
+                    return (
+                      <div style={{ marginTop: "1rem", background: c.bg, borderRadius: "10px", padding: "0.9rem 1.1rem", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <div>
+                          <span style={{ color: c.color, fontWeight: "700" }}>{c.label}</span>
+                          <span style={{ color: "#374151", marginLeft: "0.6rem", fontSize: "0.9rem" }}>
+                            {r.presents} / {r.requis} élément(s) détecté(s)
+                          </span>
+                        </div>
+                        {r.moteur_utilise && (
+                          <span style={{ fontSize: "0.75rem", color: "#6b7280" }}>via {r.moteur_utilise}</span>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Message d'erreur */}
+                {erreur && (
+                  <div style={{ background: "#fee2e2", border: "1px solid #fca5a5", padding: "1rem", borderRadius: "10px", color: "#dc2626", marginBottom: "1.5rem" }}>
+                    ⚠️ {erreur}
+                  </div>
+                )}
+
+                {/* Actions du wizard */}
+                <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
+                  <button onClick={stationPrecedente} disabled={indexStation === 0}
+                    style={btnAction("neutre", indexStation === 0)}>
+                    ⬅️ Précédent
+                  </button>
+
+                  {photosStationCourante.images.length === 0 ? (
+                    <button onClick={passerStation} style={btnAction("neutre", false)}>
+                      ⏭️ Passer cette station
+                    </button>
+                  ) : !stationsAnalysees[stationActuelle] ? (
+                    <button onClick={analyserStationCourante} disabled={chargementStation}
+                      style={{ ...btnAction("primaire", chargementStation), flex: 1 }}>
+                      {chargementStation ? "⏳ Analyse en cours..." : "🔍 Analyser cette station"}
+                    </button>
+                  ) : (
+                    <button onClick={stationSuivante} disabled={chargementFinalisation}
+                      style={{ ...btnAction("succes", chargementFinalisation), flex: 1 }}>
+                      {indexStation === stationsListe.length - 1
+                        ? (chargementFinalisation ? "⏳ Finalisation..." : "🏁 Terminer et voir le rapport")
+                        : "Suivant ➡️"}
+                    </button>
+                  )}
+
+                  {indexStation < stationsListe.length - 1 && Object.keys(stationsAnalysees).length > 0 && (
+                    <button onClick={finaliserAnalyse} disabled={chargementFinalisation}
+                      style={btnAction("neutre", chargementFinalisation)}>
+                      {chargementFinalisation ? "⏳ Finalisation..." : "🏁 Terminer maintenant"}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
-            {/* RÉSULTATS */}
-            {resultat && (
+            {/* ====================================================
+                ÉTAPE 3 — RÉSULTATS
+            ==================================================== */}
+            {etapeAnalyse === "resultat" && resultat && (
               <div>
-                {/* Bannière + stats côte à côte comme la maquette */}
                 <div style={{ display: "grid", gridTemplateColumns: "1fr auto auto auto", gap: "1rem", marginBottom: "1.5rem", alignItems: "stretch" }}>
 
-                  {/* Bannière conformité */}
                   <div style={{ background: resultat.conformite_globale === "conforme" ? "#16a34a" : "#dc2626", padding: "1.2rem 1.5rem", borderRadius: "12px", color: "white" }}>
                     <div style={{ fontSize: "1.3rem", fontWeight: "700" }}>
                       {resultat.conformite_globale === "conforme" ? "✅ Conforme" : "❌ Non Conforme"}
                     </div>
-                    {/* Score de conformité */}
                     <div style={{ fontSize: "2.5rem", fontWeight: "900", margin: "0.3rem 0" }}>
                       {resultat.score_conformite}%
                     </div>
                     <div style={{ opacity: 0.85, fontSize: "0.82rem" }}>{resultat.observations}</div>
                     <div style={{ opacity: 0.7, fontSize: "0.75rem", marginTop: "0.3rem" }}>
-                      {resultat.nb_photos_analysees} photo(s) analysée(s)
+                      {resultat.nb_photos_analysees} station(s) avec éléments détectés
                     </div>
                   </div>
 
-
-                  {/* 3 compteurs */}
                   {stats && [
                     { label: "Conformes",    value: stats.conformes,    color: "#16a34a", bg: "#dcfce7" },
                     { label: "Insuffisants", value: stats.insuffisants, color: "#dc2626", bg: "#fee2e2" },
@@ -673,13 +955,17 @@ if (apercus.length > 0) {
                   ))}
                 </div>
 
-                {/* Bouton PDF */}
-                <button onClick={exporterPDF}
-                  style={{ width: "100%", padding: "0.8rem", background: "linear-gradient(135deg, #1e3a5f, #2d6a9f)", color: "white", border: "none", borderRadius: "10px", fontSize: "0.95rem", fontWeight: "600", cursor: "pointer", marginBottom: "1.5rem" }}>
-                  📄 Exporter en PDF
-                </button>
+                <div style={{ display: "flex", gap: "0.6rem", marginBottom: "1.5rem" }}>
+                  <button onClick={exporterPDF}
+                    style={{ flex: 1, padding: "0.8rem", background: "linear-gradient(135deg, #1e3a5f, #2d6a9f)", color: "white", border: "none", borderRadius: "10px", fontSize: "0.95rem", fontWeight: "600", cursor: "pointer" }}>
+                    📄 Exporter en PDF
+                  </button>
+                  <button onClick={recommencerAnalyse}
+                    style={{ padding: "0.8rem 1.2rem", background: "#f1f5f9", color: "#374151", border: "1px solid #d1d5db", borderRadius: "10px", fontSize: "0.95rem", fontWeight: "600", cursor: "pointer" }}>
+                    🔍 Nouvelle analyse
+                  </button>
+                </div>
 
-                {/* Tableau détaillé */}
                 <div style={{ background: "white", borderRadius: "12px", overflow: "hidden", boxShadow: "0 1px 4px rgba(0,0,0,0.08)" }}>
                   <div style={{ padding: "1rem 1.5rem", background: "#1e3a5f", color: "white" }}>
                     <h3 style={{ margin: 0, fontSize: "1rem" }}>📊 Détail par station</h3>
@@ -693,7 +979,7 @@ if (apercus.length > 0) {
                       </tr>
                     </thead>
                     <tbody>
-                      {resultat.stations && resultat.stations.map((station, index) => {
+                      {resultat.stations.map((station, index) => {
                         const s = couleurStatut(station.statut);
                         return (
                           <tr key={index} style={{ background: index % 2 === 0 ? "white" : "#fafbfc", borderBottom: "1px solid #f3f4f6" }}>
@@ -720,7 +1006,7 @@ if (apercus.length > 0) {
       </div>
 
       {/* --------------------------------------------------------
-          MODAL DÉTAIL D'UNE ANALYSE (icône 👁️)
+          MODAL DÉTAIL D'UNE ANALYSE (icône 👁️) — inchangée
       -------------------------------------------------------- */}
       {analyseDetail && (
         <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000 }}
@@ -728,7 +1014,6 @@ if (apercus.length > 0) {
           <div style={{ background: "white", borderRadius: "16px", padding: "2rem", maxWidth: "800px", width: "90%", maxHeight: "80vh", overflow: "auto" }}
             onClick={e => e.stopPropagation()}>
 
-            {/* En-tête modal */}
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem" }}>
               <div>
                 <h3 style={{ margin: 0, color: "#1e3a5f" }}>
@@ -746,12 +1031,10 @@ if (apercus.length > 0) {
               </button>
             </div>
 
-            {/* Statut */}
             <div style={{ background: analyseDetail.conformite === "conforme" ? "#dcfce7" : "#fee2e2", padding: "0.8rem 1rem", borderRadius: "8px", marginBottom: "1rem", color: analyseDetail.conformite === "conforme" ? "#16a34a" : "#dc2626", fontWeight: "600" }}>
               {analyseDetail.conformite === "conforme" ? "✅ Conforme" : "❌ Non conforme"} — {analyseDetail.observations}
             </div>
 
-            {/* Tableau des stations */}
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.88rem" }}>
               <thead>
                 <tr style={{ background: "#1e3a5f", color: "white" }}>
