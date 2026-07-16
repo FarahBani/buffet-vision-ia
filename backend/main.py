@@ -3,46 +3,35 @@
 # ============================================================
 # Ce fichier est le cœur du backend. Il gère :
 # 1. La réception des images depuis le frontend
-# 2. L'appel aux modèles IA (Groq ou Gemini)
+# 2. L'appel aux modèles IA (Gemini prioritaire, Groq fallback)
 # 3. La comparaison avec les standards hôteliers
 # 4. La sauvegarde des analyses dans la base de données
 # 5. La récupération de l'historique avec filtres
 # ============================================================
 
 # ------------------------------------------------------------
-# IMPORTS — Bibliothèques nécessaires
+# IMPORTS
 # ------------------------------------------------------------
-from fastapi import FastAPI, File, UploadFile, Form, Depends, Query
-from fastapi.middleware.cors import CORSMiddleware  # Permet au frontend React de communiquer avec ce backend
-from sqlalchemy.orm import Session                  # Pour interagir avec la base de données
-from groq import Groq                               # Client API Groq (moteur IA principal)
-from dotenv import load_dotenv                      # Pour charger les clés API depuis le fichier .env
-from datetime import datetime                       # Pour horodater les analyses
-import base64                                       # Pour encoder les images en base64 (requis par Groq)
+import re                                           # Pour nettoyer les balises <think> de Qwen
+import base64                                       # Pour encoder les images en base64
 import json                                         # Pour manipuler les données JSON
 import os                                           # Pour lire les variables d'environnement
-
-from database import init_db, get_db, Analyse       # Nos modèles et fonctions de base de données
+from datetime import datetime                       # Pour horodater les analyses
+from fastapi import FastAPI, File, UploadFile, Form, Depends, Query
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
+from groq import Groq
+from dotenv import load_dotenv
+from database import init_db, get_db, Analyse
 
 # ------------------------------------------------------------
-# INITIALISATION DE L'APPLICATION
+# INITIALISATION
 # ------------------------------------------------------------
-
-# Charger les clés API depuis le fichier .env
 load_dotenv()
-
-# Initialiser le client Groq (moteur IA de production)
-# La clé est lue depuis GROQ_API_KEY dans le fichier .env
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-
-# Créer l'application FastAPI
 app = FastAPI(title="Buffet Vision IA")
-
-# Créer les tables de la base de données si elles n'existent pas encore
 init_db()
 
-# Configurer CORS : autoriser le frontend React (localhost:5173) à appeler ce backend
-# Sans ça, le navigateur bloquerait les requêtes du frontend vers le backend
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
@@ -52,9 +41,6 @@ app.add_middleware(
 
 # ============================================================
 # STANDARDS DE RÉFÉRENCE
-# Dictionnaire contenant le nombre d'éléments requis
-# par station, par type de buffet, et par classement (4★ ou 5★)
-# Source : cahier des charges hôtelier tunisien
 # ============================================================
 STANDARDS = {
     "petit-dejeuner": {
@@ -125,33 +111,25 @@ STANDARDS = {
 
 # ============================================================
 # FONCTION : CONSTRUIRE LE PROMPT
-# Génère le texte envoyé à l'IA pour guider l'analyse
-# Le prompt inclut le standard requis pour ce type/classement
 # ============================================================
 def construire_prompt(type_buffet: str, etoiles: str) -> str:
-    # Récupérer le standard correspondant
     standard = STANDARDS.get(type_buffet, {}).get(etoiles, {})
-
-    # Construire la liste des stations requises en texte
     lignes_standard = "\n".join(
-        [f"- {station} : {nb} éléments" for station, nb in standard.items()]
+        [f"- {station} : {nb} elements" for station, nb in standard.items()]
     )
+    return f"""You are a hotel buffet quality control expert {etoiles} stars in Tunisia.
 
-    # Retourner le prompt complet
-    return f"""
-Tu es un expert en contrôle qualité de buffets hôteliers {etoiles} étoiles en Tunisie.
-
-Voici le standard requis pour un buffet {type_buffet} {etoiles} étoiles :
+Standard required for {type_buffet} {etoiles} stars buffet:
 {lignes_standard}
 
-Regarde attentivement cette photo de buffet.
-Pour chaque station visible, compte le nombre d'éléments présents.
-Compare avec le standard ci-dessus.
+Look carefully at this buffet photo.
+For each visible station, count the number of elements present.
+Compare with the standard above.
 
-Réponds UNIQUEMENT en JSON, dans ce format exact :
+Reply ONLY in JSON, exactly like this format, no thinking, no explanation:
 {{
   "type_buffet": "{type_buffet}",
-  "classement": "{etoiles} étoiles",
+  "classement": "{etoiles} etoiles",
   "stations": [
     {{
       "nom": "Fromage",
@@ -163,117 +141,146 @@ Réponds UNIQUEMENT en JSON, dans ce format exact :
     }}
   ],
   "conformite_globale": "non conforme",
-  "observations": "remarques générales"
+  "observations": "general remarks"
 }}
 
-Le champ statut peut valoir : conforme, insuffisant, ou exces.
+statut values: conforme, insuffisant, or exces.
+IMPORTANT: Reply with JSON only, no text before or after.
 """
+
+# ============================================================
+# FONCTION : NETTOYER ET PARSER LE JSON
+# Gère les balises <think> de Qwen et les backticks markdown
+# ============================================================
+def nettoyer_et_parser_json(texte: str) -> dict:
+    # Étape 1 : Supprimer les balises <think>...</think> de Qwen
+    texte_propre = re.sub(r'<think>.*?</think>', '', texte, flags=re.DOTALL)
+
+    # Étape 2 : Si <think> non fermé, chercher le JSON directement
+    if not texte_propre.strip() or texte_propre.strip().startswith('<think>'):
+        match = re.search(r'\{.*\}', texte, flags=re.DOTALL)
+        if match:
+            texte_propre = match.group(0)
+
+    # Étape 3 : Supprimer les backticks markdown
+    texte_propre = texte_propre.replace("```json", "").replace("```", "").strip()
+
+    # Étape 4 : Chercher le JSON entre accolades si encore du texte avant
+    if not texte_propre.startswith('{'):
+        match = re.search(r'\{.*\}', texte_propre, flags=re.DOTALL)
+        if match:
+            texte_propre = match.group(0)
+
+    return json.loads(texte_propre)
 
 # ============================================================
 # ENDPOINT 1 : ANALYSER UN BUFFET (MULTI-PHOTOS)
 # POST /analyser
-# Accepte plusieurs photos du même buffet
-# Fusionne les résultats en gardant le maximum par station
 # ============================================================
 @app.post("/analyser")
 async def analyser_buffet(
-    images: list[UploadFile] = File(...),   # Liste de photos (1 à 5)
+    images: list[UploadFile] = File(...),
     type_buffet: str = Form(...),
     etoiles: str = Form(...),
-    moteur: str = Query("groq"),
     db: Session = Depends(get_db)
 ):
     prompt = construire_prompt(type_buffet, etoiles)
     standard = STANDARDS.get(type_buffet, {}).get(etoiles, {})
-
-    # ------------------------------------------------------------
-    # ANALYSER CHAQUE PHOTO SÉPARÉMENT
-    # ------------------------------------------------------------
-    tous_resultats = []  # Résultats de chaque photo
+    tous_resultats = []
+    moteur_final = None
 
     for i, image in enumerate(images):
         contenu = await image.read()
         print(f"📸 Analyse photo {i+1}/{len(images)}...")
 
-        try:
-            if moteur == "gemini":
-                try:
-                    from google import genai
-                    from google.genai import types
-                    gemini_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
-                    response = gemini_client.models.generate_content(
-                        model="gemini-2.0-flash",
-                        contents=[
-                            types.Part.from_bytes(data=contenu, mime_type="image/jpeg"),
-                            prompt,
-                        ],
-                    )
-                    texte = response.text
-                except Exception as e:
-                    print(f"⚠️ Gemini indisponible → fallback Groq")
-                    image_base64 = base64.b64encode(contenu).decode("utf-8")
-                    response = client.chat.completions.create(
-                        model="meta-llama/llama-4-scout-17b-16e-instruct",
-                        messages=[{"role": "user", "content": [
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"}},
-                            {"type": "text", "text": prompt}
-                        ]}],
-                        temperature=0.1
-                    )
-                    texte = response.choices[0].message.content
-            else:
-                image_base64 = base64.b64encode(contenu).decode("utf-8")
-                response = client.chat.completions.create(
-                    model="meta-llama/llama-4-scout-17b-16e-instruct",
-                    messages=[{"role": "user", "content": [
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"}},
-                        {"type": "text", "text": prompt}
-                    ]}],
-                    temperature=0.1
-                )
-                texte = response.choices[0].message.content
+        texte = None
+        moteur_utilise = None
 
-            # Parser le JSON retourné par l'IA
-            texte_propre = texte.replace("```json", "").replace("```", "").strip()
-            resultat = json.loads(texte_propre)
-            tous_resultats.append(resultat)
-            print(f"✅ Photo {i+1} analysée avec succès")
+        # --------------------------------------------------------
+        # TENTATIVE 1 : Gemini (prioritaire)
+        # --------------------------------------------------------
+        try:
+            from google import genai
+            from google.genai import types
+            gemini_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+            response = gemini_client.models.generate_content(
+                model="gemini-3.5-flash",
+                contents=[
+                    types.Part.from_bytes(data=contenu, mime_type="image/jpeg"),
+                    prompt,
+                ],
+            )
+            texte = response.text
+            moteur_utilise = "gemini"
+            print(f"✅ Photo {i+1} analysée avec Gemini")
 
         except Exception as e:
-            # Si une photo échoue, on continue avec les autres
-            print(f"❌ Erreur photo {i+1} : {e}")
+            # --------------------------------------------------------
+            # TENTATIVE 2 : Groq + Qwen (fallback automatique)
+            # --------------------------------------------------------
+            print(f"⚠️ Gemini indisponible ({str(e)[:60]}) → Groq/Qwen")
+            try:
+                image_base64 = base64.b64encode(contenu).decode("utf-8")
+                response = client.chat.completions.create(
+                    model="qwen/qwen3.6-27b",
+                    messages=[{
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"}
+                            },
+                            {"type": "text", "text": prompt}
+                        ]
+                    }],
+                    temperature=0.1,
+                    max_tokens=4000
+                )
+                texte = response.choices[0].message.content
+                moteur_utilise = "groq"
+                print(f"✅ Photo {i+1} analysée avec Groq/Qwen (fallback)")
+
+            except Exception as e2:
+                print(f"❌ Photo {i+1} : Groq aussi indisponible ({e2})")
+                continue
+
+        moteur_final = moteur_utilise
+
+        # --------------------------------------------------------
+        # PARSER LE JSON RETOURNÉ PAR L'IA
+        # --------------------------------------------------------
+        try:
+            resultat = nettoyer_et_parser_json(texte)
+            tous_resultats.append(resultat)
+            print(f"✅ Photo {i+1} parsée avec succès")
+        except Exception as e:
+            print(f"❌ Erreur parsing JSON photo {i+1} : {e}")
+            print(f"   Texte reçu : {texte[:200]}")
             continue
 
     # Si aucune photo n'a pu être analysée
     if not tous_resultats:
-        return {"erreur": "Aucune photo n'a pu être analysée"}
+        return {"erreur": "Aucune photo n'a pu être analysée. Réessayez."}
 
     # ------------------------------------------------------------
-    # FUSION DES RÉSULTATS
-    # Pour chaque station, on garde le MAXIMUM détecté
-    # sur toutes les photos → vision la plus complète du buffet
+    # FUSION DES RÉSULTATS (stratégie du maximum par station)
     # ------------------------------------------------------------
-    stations_fusionnees = {}  # nom_station → meilleur résultat
-
+    stations_fusionnees = {}
     for resultat in tous_resultats:
         for station in resultat.get("stations", []):
             nom = station["nom"]
             presents = station.get("presents", 0)
-
-            # Garder la photo où cette station avait le plus d'éléments
             if nom not in stations_fusionnees or presents > stations_fusionnees[nom]["presents"]:
                 stations_fusionnees[nom] = station
 
     # ------------------------------------------------------------
     # COMPARER AVEC LE STANDARD COMPLET
-    # Toutes les stations du standard apparaissent dans le rapport
     # ------------------------------------------------------------
     stations_completes = []
     for nom_station, requis in standard.items():
         if nom_station in stations_fusionnees:
             stations_completes.append(stations_fusionnees[nom_station])
         else:
-            # Station non vue sur aucune photo
             stations_completes.append({
                 "nom": nom_station,
                 "presents": 0,
@@ -283,11 +290,16 @@ async def analyser_buffet(
                 "statut": "insuffisant"
             })
 
-    # Calculer la conformité globale
+    # ------------------------------------------------------------
+    # CALCUL CONFORMITÉ ET SCORE
+    # ------------------------------------------------------------
     non_conformes = [s for s in stations_completes if s["statut"] != "conforme"]
     conformite = "conforme" if len(non_conformes) == 0 else "non conforme"
 
-    # Fusionner les observations de toutes les photos
+    total_stations = len(stations_completes)
+    nb_conformes = len([s for s in stations_completes if s["statut"] == "conforme"])
+    score_conformite = round((nb_conformes / total_stations) * 100, 1) if total_stations > 0 else 0
+
     observations = " | ".join([
         r.get("observations", "") for r in tous_resultats if r.get("observations")
     ])
@@ -313,28 +325,25 @@ async def analyser_buffet(
         "classement": f"{etoiles} étoiles",
         "stations": stations_completes,
         "conformite_globale": conformite,
+        "score_conformite": score_conformite,
         "observations": observations,
-        "nb_photos_analysees": len(tous_resultats),  # Info utile pour l'utilisateur
-        "moteur_utilise": moteur
+        "nb_photos_analysees": len(tous_resultats),
+        "moteur_utilise": moteur_final
     }
+
 # ============================================================
 # ENDPOINT 2 : RÉCUPÉRER L'HISTORIQUE
 # GET /historique
-# Retourne toutes les analyses avec filtres optionnels
-# Utilisé par le tableau historique du frontend
 # ============================================================
 @app.get("/historique")
 def get_historique(
-    type_buffet: str = Query(None),   # Filtre par type (optionnel)
-    conformite: str = Query(None),    # Filtre par conformité (optionnel)
-    date_debut: str = Query(None),    # Date début au format YYYY-MM-DD (optionnel)
-    date_fin: str = Query(None),      # Date fin au format YYYY-MM-DD (optionnel)
+    type_buffet: str = Query(None),
+    conformite: str = Query(None),
+    date_debut: str = Query(None),
+    date_fin: str = Query(None),
     db: Session = Depends(get_db)
 ):
-    # Démarrer une requête sur toutes les analyses
     query = db.query(Analyse)
-
-    # Appliquer les filtres uniquement s'ils sont fournis
     if type_buffet:
         query = query.filter(Analyse.type_buffet == type_buffet)
     if conformite:
@@ -344,10 +353,8 @@ def get_historique(
     if date_fin:
         query = query.filter(Analyse.date <= datetime.strptime(date_fin, "%Y-%m-%d"))
 
-    # Trier par date décroissante (analyse la plus récente en premier)
     analyses = query.order_by(Analyse.date.desc()).all()
 
-    # Formater et retourner les résultats
     return [
         {
             "id": a.id,
@@ -357,7 +364,11 @@ def get_historique(
             "etoiles": a.etoiles,
             "conformite": a.conformite,
             "observations": a.observations,
-            "stations": json.loads(a.stations_json)  # Désérialiser le JSON stocké
+            "stations": json.loads(a.stations_json),
+            "score_conformite": round(
+                len([s for s in json.loads(a.stations_json) if s["statut"] == "conforme"]) /
+                len(json.loads(a.stations_json)) * 100, 1
+            ) if json.loads(a.stations_json) else 0
         }
         for a in analyses
     ]
@@ -365,18 +376,12 @@ def get_historique(
 # ============================================================
 # ENDPOINT 3 : SUPPRIMER UNE ANALYSE
 # DELETE /historique/{id}
-# Supprime une analyse de l'historique par son identifiant
 # ============================================================
 @app.delete("/historique/{analyse_id}")
 def supprimer_analyse(analyse_id: int, db: Session = Depends(get_db)):
-    # Chercher l'analyse par son ID
     analyse = db.query(Analyse).filter(Analyse.id == analyse_id).first()
-
-    # Si elle n'existe pas, retourner une erreur
     if not analyse:
         return {"erreur": "Analyse non trouvée"}
-
-    # Supprimer et confirmer
     db.delete(analyse)
     db.commit()
     return {"message": "Analyse supprimée avec succès"}

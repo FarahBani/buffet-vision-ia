@@ -1,0 +1,23 @@
+[33mcommit 2766db0c1cce6a89cfa29d10ff2c9f82d539e496[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m, [m[1;31morigin/main[m[33m)[m
+Author: FARAH <251498422+FarahBani@users.noreply.github.com>
+Date:   Thu Jul 2 11:41:25 2026 +0200
+
+    Ajout multi-photos, historique SQLite, export PDF/Excel, dual moteur Groq/Gemini
+
+[33mcommit f912d2ea7bf2edeb232980b680b8ff33049f836b[m
+Author: FARAH <251498422+FarahBani@users.noreply.github.com>
+Date:   Fri Jun 26 16:33:17 2026 +0200
+
+    Ajout README
+
+[33mcommit 250e4d85d74581a4a2faffe9912c0394e90477f4[m
+Author: FARAH <251498422+FarahBani@users.noreply.github.com>
+Date:   Fri Jun 26 16:26:12 2026 +0200
+
+    Fix : supprimer node_modules du repo
+
+[33mcommit aa3ea94f0a30940ff39dbefb4fe1cf780aa0e5d0[m
+Author: FARAH <251498422+FarahBani@users.noreply.github.com>
+Date:   Fri Jun 26 16:20:32 2026 +0200
+
+    Initial commit : Buffet Vision IA - backend FastAPI + frontend React
