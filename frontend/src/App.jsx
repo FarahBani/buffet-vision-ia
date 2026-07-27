@@ -1,15 +1,10 @@
 // ============================================================
-// APP.JSX — Frontend React — Buffet Vision IA
-// v2 : Wizard d'analyse station par station
-// - Fini l'upload massif de toutes les photos d'un coup
-// - On avance station par station (Soupes, Pizza, Pâtes, ...)
-// - Chaque station est analysée via /analyser-station
-// - Le rapport final est généré via /finaliser-analyse
-// - Garde-fou visuel si on dépasse 15 photos cumulées
+// APP.JSX — Frontend React — Buffet Vision IA v3 (Design Pro)
+// Wizard par groupes de stations + historique
+// Design : palette médina Hotels & Resorts (bleu marine / or)
 // ============================================================
 
-import { useState } from "react";
-import { useEffect } from "react";
+import { useState, useEffect } from "react";
 import axios from "axios";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -17,109 +12,185 @@ import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
 
 // ============================================================
-// LISTE DES STATIONS PAR TYPE DE BUFFET / CLASSEMENT
-// Doit rester synchronisée avec le dictionnaire STANDARDS
-// côté backend (main.py) — mêmes noms exacts de stations,
-// car nom_station est envoyé tel quel à l'API.
+// PALETTE DE COULEURS — Identité médina Hotels & Resorts
 // ============================================================
-const STATIONS = {
-  "petit-dejeuner": {
-    "4": [
-      "Charcuterie", "Fromage", "Confiture", "Beurre", "Yaourt", "Fruits",
-      "Viennoiserie", "Pain", "Jus frais", "Omelette", "Salades crudités",
-      "Assaisonnements", "Condiments", "Salades de fruits", "Jus concentrés",
-      "Cornflakes", "Cake", "Pain toast", "Oeufs à la coque", "Saucisse",
-      "Crêpes/Gaufres/Pancake", "Sorgho", "Fruits séchés", "Coin tunisien",
-      "Entrées chaudes", "Show cooking", "Sandwich corner"
-    ],
-    "5": [
-      "Charcuterie", "Fromage", "Confiture", "Compotes", "Beurre", "Yaourt",
-      "Fruits", "Viennoiserie", "Pain", "Jus frais", "Omelette",
-      "Salades crudités", "Salades composées", "Assaisonnements", "Condiments",
-      "Salades de fruits", "Cornflakes", "Cake", "Pain toast",
-      "Oeufs à la coque", "Saucisse", "Crêpes/Gaufres/Pancake", "Sorgho",
-      "Fruits séchés", "Coin tunisien", "Entrées chaudes", "Show cooking",
-      "Sandwich corner"
-    ]
-  },
-  "dejeuner": {
-    "4": [
-      "Soupes", "Entrées chaudes", "Suites", "Garnitures", "Show cooking",
-      "Grillades", "Spécialité tunisienne", "Plats végétariens", "Pizza",
-      "Pâtes", "Salades crudités", "Salades composées",
-      "Assaisonnements salades", "Condiments", "Fruits", "Pain", "Enfant",
-      "Pâtisserie", "Sandwich corner"
-    ],
-    "5": [
-      "Soupes", "Entrées chaudes", "Suites", "Garnitures", "Show cooking",
-      "Grillades", "Spécialité tunisienne", "Plats végétariens", "Pizza",
-      "Pâtes", "Salades crudités", "Salades composées",
-      "Assaisonnements salades", "Condiments", "Fruits", "Pain", "Enfant",
-      "Pâtisserie", "Sandwich corner"
-    ]
-  },
-  "diner": {
-    "4": [
-      "Soupes", "Entrées chaudes", "Suites", "Garnitures", "Découpage",
-      "Show cooking", "Grillades", "Spécialité tunisienne",
-      "Plats végétariens", "Pizza", "Pâtes", "Salades crudités",
-      "Salades composées", "Assaisonnements salades", "Condiments",
-      "Miroirs", "Fruits", "Pain", "Enfant", "Pâtisserie", "Sandwich corner"
-    ],
-    "5": [
-      "Soupes", "Entrées chaudes", "Suites", "Garnitures", "Découpage",
-      "Show cooking", "Grillades", "Spécialité tunisienne",
-      "Plats végétariens", "Pizza", "Pâtes", "Salades crudités",
-      "Salades composées", "Assaisonnements salades", "Condiments",
-      "Miroirs", "Fromage", "Fruits", "Pain", "Enfant", "Pâtisserie",
-      "Sandwich corner"
-    ]
-  }
+const COLORS = {
+  navy: "#1B3A6B",       // Bleu marine principal (marque)
+  navyDark: "#142D54",   // Bleu marine hover
+  navyLight: "#f0f4f9",  // Fond bleu très clair
+  gold: "#B08D57",       // Or/beige (accent luxe, étoiles)
+  goldLight: "#faf7f2",  // Fond or très clair
+  slate900: "#0f172a",
+  slate700: "#334155",
+  slate600: "#475569",
+  slate500: "#64748b",
+  slate400: "#94a3b8",
+  slate300: "#cbd5e1",
+  slate200: "#e2e8f0",
+  slate100: "#f1f5f9",
+  slate50: "#f8fafc",
+  white: "#ffffff",
+  green: "#16a34a",
+  greenBg: "#dcfce7",
+  red: "#dc2626",
+  redBg: "#fee2e2",
+  orange: "#ea580c",
+  orangeBg: "#ffedd5",
 };
 
-// Seuil au-delà duquel on avertit l'utilisateur sur le rate limit IA
-const SEUIL_ALERTE_PHOTOS = 15;
+// ============================================================
+// ICÔNES VECTORIELLES SVG — remplacent les emojis
+// ============================================================
+const IconSparkles = ({ size = 16, style = {} }) => (
+  <svg style={{ width: size, height: size, marginRight: 8, verticalAlign: "middle", display: "inline-block", ...style }}
+    viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3z" />
+  </svg>
+);
 
+const IconCamera = ({ size = 32, color = COLORS.slate400 }) => (
+  <svg style={{ width: size, height: size, color, marginBottom: 8 }}
+    viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+    <circle cx="12" cy="13" r="3" />
+  </svg>
+);
+
+const IconHistory = ({ size = 15 }) => (
+  <svg style={{ width: size, height: size, marginRight: 6, verticalAlign: "middle", display: "inline-block" }}
+    viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+    <path d="M3 3v5h5" />
+    <path d="M12 7v5l4 2" />
+  </svg>
+);
+
+const IconStar = ({ filled, size = 14 }) => (
+  <svg style={{ width: size, height: size, color: filled ? COLORS.gold : COLORS.slate300, fill: filled ? COLORS.gold : "none", marginRight: 2 }}
+    viewBox="0 0 24 24">
+    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+  </svg>
+);
+
+const IconCheck = ({ size = 16, color = COLORS.green }) => (
+  <svg style={{ width: size, height: size, color }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    <polyline points="20 6 9 17 4 12" />
+  </svg>
+);
+
+const IconX = ({ size = 16, color = COLORS.red }) => (
+  <svg style={{ width: size, height: size, color }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+  </svg>
+);
+
+const IconArrowRight = ({ size = 16 }) => (
+  <svg style={{ width: size, height: size, marginLeft: 6, verticalAlign: "middle", display: "inline-block" }}
+    viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <line x1="5" y1="12" x2="19" y2="12" /><polyline points="12 5 19 12 12 19" />
+  </svg>
+);
+
+const IconFlag = ({ size = 16 }) => (
+  <svg style={{ width: size, height: size, marginRight: 6, verticalAlign: "middle", display: "inline-block" }}
+    viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" /><line x1="4" y1="22" x2="4" y2="15" />
+  </svg>
+);
+
+const IconDownload = ({ size = 16 }) => (
+  <svg style={{ width: size, height: size, marginRight: 6, verticalAlign: "middle", display: "inline-block" }}
+    viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
+  </svg>
+);
+
+const IconEye = ({ size = 15 }) => (
+  <svg style={{ width: size, height: size }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" />
+  </svg>
+);
+
+const IconTrash = ({ size = 15 }) => (
+  <svg style={{ width: size, height: size }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <polyline points="3 6 5 6 21 6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+  </svg>
+);
+
+const IconRefresh = ({ size = 14 }) => (
+  <svg style={{ width: size, height: size, marginRight: 6, verticalAlign: "middle", display: "inline-block" }}
+    viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <polyline points="23 4 23 10 17 10" /><polyline points="1 20 1 14 7 14" />
+    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+  </svg>
+);
+
+// ============================================================
+// GROUPES DE STATIONS PAR TYPE DE BUFFET
+// Chaque groupe = une étape du wizard avec ses stations
+// ============================================================
+const GROUPES_PAR_TYPE = {
+  "petit-dejeuner": [
+    { nom: "Froid & Charcuterie",   stations: ["Charcuterie", "Fromage", "Beurre"] },
+    { nom: "Confitures & Laitiers", stations: ["Confiture", "Yaourt", "Compotes"] },
+    { nom: "Boulangerie",           stations: ["Pain", "Pain toast", "Viennoiserie", "Cake"] },
+    { nom: "Chaud",                 stations: ["Omelette", "Oeufs à la coque", "Saucisse", "Entrées chaudes"] },
+    { nom: "Salades & Crudités",    stations: ["Salades crudités", "Salades composées", "Assaisonnements"] },
+    { nom: "Boissons & Fruits",     stations: ["Jus frais", "Jus concentrés", "Fruits", "Salades de fruits"] },
+    { nom: "Céréales & Divers",     stations: ["Cornflakes", "Sorgho", "Fruits séchés", "Coin tunisien"] },
+    { nom: "Show & Corner",         stations: ["Show cooking", "Sandwich corner", "Crêpes/Gaufres/Pancake"] },
+  ],
+  "dejeuner": [
+    { nom: "Entrées",          stations: ["Soupes", "Entrées chaudes"] },
+    { nom: "Plats chauds",     stations: ["Suites", "Garnitures", "Grillades", "Spécialité tunisienne"] },
+    { nom: "Show & Spécial",   stations: ["Show cooking", "Découpage", "Plats végétariens"] },
+    { nom: "Fast",             stations: ["Pizza", "Pâtes", "Sandwich corner", "Enfant"] },
+    { nom: "Salades",          stations: ["Salades crudités", "Salades composées", "Assaisonnements salades", "Condiments"] },
+    { nom: "Desserts",         stations: ["Pâtisserie", "Fruits", "Pain"] },
+  ],
+  "diner": [
+    { nom: "Entrées",          stations: ["Soupes", "Entrées chaudes"] },
+    { nom: "Plats chauds",     stations: ["Suites", "Garnitures", "Grillades", "Spécialité tunisienne"] },
+    { nom: "Show & Spécial",   stations: ["Show cooking", "Découpage", "Plats végétariens"] },
+    { nom: "Fast",             stations: ["Pizza", "Pâtes", "Sandwich corner", "Enfant"] },
+    { nom: "Salades",          stations: ["Salades crudités", "Salades composées", "Assaisonnements salades", "Condiments", "Miroirs"] },
+    { nom: "Fromages",         stations: ["Fromage"] },
+    { nom: "Desserts",         stations: ["Pâtisserie", "Fruits", "Pain"] },
+  ]
+};
+
+// ============================================================
+// COMPOSANT PRINCIPAL
+// ============================================================
 function App() {
 
   // ------------------------------------------------------------
-  // ÉTATS — NAVIGATION GÉNÉRALE
+  // ÉTATS GLOBAUX
   // ------------------------------------------------------------
-  const [vue, setVue] = useState("analyse");
-
-  // ------------------------------------------------------------
-  // ÉTATS — CONFIGURATION DE L'ANALYSE
-  // ------------------------------------------------------------
+  const [vue, setVue] = useState("accueil");      // accueil / wizard / resultats / historique
   const [typeBuffet, setTypeBuffet] = useState("petit-dejeuner");
   const [etoiles, setEtoiles] = useState("4");
 
   // ------------------------------------------------------------
-  // ÉTATS — WIZARD STATION PAR STATION
+  // ÉTATS WIZARD
   // ------------------------------------------------------------
-  // etapeAnalyse : "config" (choix type/étoiles) → "wizard" (parcours
-  // des stations) → "resultat" (rapport final affiché)
-  const [etapeAnalyse, setEtapeAnalyse] = useState("config");
-  const [stationsListe, setStationsListe] = useState([]);
-  const [indexStation, setIndexStation] = useState(0);
+  const [etapeActuelle, setEtapeActuelle] = useState(0);        // Index groupe actuel
+  const [stationsAnalysees, setStationsAnalysees] = useState({}); // {nom: résultat}
+  const [imagesGroupe, setImagesGroupe] = useState([]);          // Photos groupe actuel
+  const [apercusGroupe, setApercusGroupe] = useState([]);        // Aperçus groupe actuel
+  const [analyseEnCours, setAnalyseEnCours] = useState(false);   // IA en cours
+  const [groupeAnalyse, setGroupeAnalyse] = useState(false);     // Groupe OK
+  const [totalPhotos, setTotalPhotos] = useState(0);             // Compteur total photos
 
-  // Photos uploadées, par nom de station : { "Soupes": { images: [...], apercus: [...] } }
-  const [photosParStation, setPhotosParStation] = useState({});
-
-  // Résultats déjà obtenus de l'IA, par nom de station
-  const [stationsAnalysees, setStationsAnalysees] = useState({});
-
-  const [chargementStation, setChargementStation] = useState(false);
-  const [chargementFinalisation, setChargementFinalisation] = useState(false);
+  // ------------------------------------------------------------
+  // ÉTATS RÉSULTATS ET ERREURS
+  // ------------------------------------------------------------
+  const [resultat, setResultat] = useState(null);
+  const [chargement, setChargement] = useState(false);
   const [erreur, setErreur] = useState(null);
 
   // ------------------------------------------------------------
-  // ÉTATS — RÉSULTAT FINAL
-  // ------------------------------------------------------------
-  const [resultat, setResultat] = useState(null);
-  const [apercusFinal, setApercusFinal] = useState([]); // photos aplaties, pour le PDF
-
-  // ------------------------------------------------------------
-  // ÉTATS — HISTORIQUE
+  // ÉTATS HISTORIQUE ET FILTRES
   // ------------------------------------------------------------
   const [historique, setHistorique] = useState([]);
   const [filtreType, setFiltreType] = useState("");
@@ -128,18 +199,24 @@ function App() {
   const [filtreDateFin, setFiltreDateFin] = useState("");
   const [triColonne, setTriColonne] = useState("date");
   const [triOrdre, setTriOrdre] = useState("desc");
-  const [analyseDetail, setAnalyseDetail] = useState(null);
+  const [analyseDetail, setAnalyseDetail] = useState(null);     // Modal détail
+
+  // Groupes et groupe courant selon le type de buffet
+  const groupes = GROUPES_PAR_TYPE[typeBuffet] || [];
+  const groupeCourant = groupes[etapeActuelle];
+  const progression = Math.round((etapeActuelle / groupes.length) * 100);
 
   // ------------------------------------------------------------
-  // HISTORIQUE
+  // CHARGER L'HISTORIQUE DEPUIS LE BACKEND
+  // Appelé quand on ouvre la vue historique ou change un filtre
   // ------------------------------------------------------------
   const chargerHistorique = async () => {
     try {
       const params = new URLSearchParams();
-      if (filtreType) params.append("type_buffet", filtreType);
+      if (filtreType)       params.append("type_buffet", filtreType);
       if (filtreConformite) params.append("conformite", filtreConformite);
-      if (filtreDateDebut) params.append("date_debut", filtreDateDebut);
-      if (filtreDateFin) params.append("date_fin", filtreDateFin);
+      if (filtreDateDebut)  params.append("date_debut", filtreDateDebut);
+      if (filtreDateFin)    params.append("date_fin", filtreDateFin);
       const response = await axios.get(`http://127.0.0.1:8000/historique?${params}`);
       setHistorique(response.data);
     } catch (err) {
@@ -151,6 +228,9 @@ function App() {
     if (vue === "historique") chargerHistorique();
   }, [vue, filtreType, filtreConformite, filtreDateDebut, filtreDateFin]);
 
+  // ------------------------------------------------------------
+  // SUPPRIMER UNE ANALYSE DE L'HISTORIQUE
+  // ------------------------------------------------------------
   const supprimerAnalyse = async (id) => {
     if (!window.confirm("Supprimer cette analyse ?")) return;
     try {
@@ -162,7 +242,7 @@ function App() {
   };
 
   // ------------------------------------------------------------
-  // TRI HISTORIQUE
+  // TRI DU TABLEAU HISTORIQUE
   // ------------------------------------------------------------
   const historiqueTrie = [...historique].sort((a, b) => {
     let valA = a[triColonne];
@@ -191,123 +271,102 @@ function App() {
   };
 
   // ------------------------------------------------------------
-  // WIZARD — DÉMARRER L'ANALYSE (après choix type + étoiles)
+  // DÉMARRER LE WIZARD
+  // Réinitialise tous les états du wizard
   // ------------------------------------------------------------
   const demarrerWizard = () => {
-    const stations = STATIONS[typeBuffet]?.[etoiles] || [];
-    setStationsListe(stations);
-    setIndexStation(0);
-    setPhotosParStation({});
+    setEtapeActuelle(0);
     setStationsAnalysees({});
-    setResultat(null);
-    setApercusFinal([]);
+    setImagesGroupe([]);
+    setApercusGroupe([]);
+    setTotalPhotos(0);
+    setGroupeAnalyse(false);
     setErreur(null);
-    setEtapeAnalyse("wizard");
-  };
-
-  const recommencerAnalyse = () => {
-    setEtapeAnalyse("config");
-    setStationsListe([]);
-    setIndexStation(0);
-    setPhotosParStation({});
-    setStationsAnalysees({});
-    setResultat(null);
-    setApercusFinal([]);
-    setErreur(null);
+    setVue("wizard");
   };
 
   // ------------------------------------------------------------
-  // WIZARD — GESTION DES PHOTOS DE LA STATION COURANTE
+  // GESTION DES IMAGES DU GROUPE COURANT
   // ------------------------------------------------------------
-  const stationActuelle = stationsListe[indexStation];
-
-  const photosStationCourante = photosParStation[stationActuelle] || { images: [], apercus: [] };
-
-  // Total de photos déjà uploadées sur l'ensemble du parcours (toutes stations confondues)
-  const totalPhotosCumulees = Object.values(photosParStation)
-    .reduce((total, s) => total + s.images.length, 0);
-
-  const handleImagesStation = (e) => {
+  const handleImagesGroupe = (e) => {
     const fichiers = Array.from(e.target.files);
-    setPhotosParStation(prev => {
-      const actuel = prev[stationActuelle] || { images: [], apercus: [] };
-      return {
-        ...prev,
-        [stationActuelle]: {
-          images: [...actuel.images, ...fichiers],
-          apercus: [...actuel.apercus, ...fichiers.map(f => URL.createObjectURL(f))]
-        }
-      };
-    });
+    setImagesGroupe(prev => [...prev, ...fichiers]);
+    setApercusGroupe(prev => [...prev, ...fichiers.map(f => URL.createObjectURL(f))]);
+    setGroupeAnalyse(false); // Réinitialiser si on ajoute des photos
   };
 
-  const supprimerPhotoStation = (index) => {
-    setPhotosParStation(prev => {
-      const actuel = prev[stationActuelle] || { images: [], apercus: [] };
-      return {
-        ...prev,
-        [stationActuelle]: {
-          images: actuel.images.filter((_, i) => i !== index),
-          apercus: actuel.apercus.filter((_, i) => i !== index)
-        }
-      };
-    });
+  const supprimerPhotoGroupe = (index) => {
+    setImagesGroupe(imagesGroupe.filter((_, i) => i !== index));
+    setApercusGroupe(apercusGroupe.filter((_, i) => i !== index));
   };
 
   // ------------------------------------------------------------
-  // WIZARD — ANALYSER LA STATION COURANTE
+  // ANALYSER LE GROUPE COURANT
+  // Envoie les photos + liste des stations au backend
   // ------------------------------------------------------------
-  const analyserStationCourante = async () => {
-    if (photosStationCourante.images.length === 0) return;
-    setChargementStation(true);
+  const analyserGroupe = async () => {
+    if (imagesGroupe.length === 0) return;
+
+    setAnalyseEnCours(true);
     setErreur(null);
 
     const formData = new FormData();
-    photosStationCourante.images.forEach(img => formData.append("images", img));
+    imagesGroupe.forEach(img => formData.append("images", img));
     formData.append("type_buffet", typeBuffet);
     formData.append("etoiles", etoiles);
-    formData.append("nom_station", stationActuelle);
+    formData.append("stations_groupe", JSON.stringify(groupeCourant.stations));
 
     try {
-      const response = await axios.post(`http://127.0.0.1:8000/analyser-station`, formData);
-      setStationsAnalysees(prev => ({ ...prev, [stationActuelle]: response.data }));
+      const response = await axios.post(
+        "http://127.0.0.1:8000/analyser-station",
+        formData
+      );
+
+      // Sauvegarder les résultats de toutes les stations du groupe
+      const nouveauxResultats = {};
+      response.data.forEach(stationResultat => {
+        nouveauxResultats[stationResultat.nom] = stationResultat;
+      });
+
+      setStationsAnalysees(prev => ({ ...prev, ...nouveauxResultats }));
+      setTotalPhotos(prev => prev + imagesGroupe.length);
+      setGroupeAnalyse(true);
+
     } catch (err) {
-      setErreur(`Erreur lors de l'analyse de la station "${stationActuelle}". Vérifiez que le backend est bien lancé.`);
+      setErreur(`Erreur analyse ${groupeCourant.nom}. Réessayez.`);
     } finally {
-      setChargementStation(false);
+      setAnalyseEnCours(false);
     }
   };
 
   // ------------------------------------------------------------
-  // WIZARD — NAVIGATION ENTRE STATIONS
+  // PASSER UN GROUPE (sans photo)
+  // La station apparaîtra comme insuffisante dans le rapport
   // ------------------------------------------------------------
-  const stationSuivante = () => {
-    if (indexStation < stationsListe.length - 1) {
-      setIndexStation(indexStation + 1);
+  const passerGroupe = () => allerGroupeSuivant();
+
+  // ------------------------------------------------------------
+  // ALLER AU GROUPE SUIVANT OU FINALISER
+  // ------------------------------------------------------------
+  const allerGroupeSuivant = () => {
+    setImagesGroupe([]);
+    setApercusGroupe([]);
+    setGroupeAnalyse(false);
+    setErreur(null);
+
+    if (etapeActuelle < groupes.length - 1) {
+      setEtapeActuelle(prev => prev + 1);
     } else {
       finaliserAnalyse();
     }
   };
 
-  const stationPrecedente = () => {
-    if (indexStation > 0) setIndexStation(indexStation - 1);
-  };
-
-  const passerStation = () => {
-    // On ne crée pas d'entrée dans stationsAnalysees :
-    // le backend la comptera automatiquement comme "insuffisant / non photographiée"
-    stationSuivante();
-  };
-
-  const allerVersStation = (i) => {
-    setIndexStation(i);
-  };
-
   // ------------------------------------------------------------
-  // WIZARD — FINALISER L'ANALYSE (toutes stations traitées)
+  // FINALISER L'ANALYSE COMPLÈTE
+  // Envoie toutes les stations analysées au backend pour sauvegarde
   // ------------------------------------------------------------
   const finaliserAnalyse = async () => {
-    setChargementFinalisation(true);
+    setChargement(true);
     setErreur(null);
 
     const formData = new FormData();
@@ -316,33 +375,30 @@ function App() {
     formData.append("stations_json", JSON.stringify(Object.values(stationsAnalysees)));
 
     try {
-      const response = await axios.post(`http://127.0.0.1:8000/finaliser-analyse`, formData);
-      setResultat(response.data);
-
-      // Aplatir les photos de toutes les stations (dans l'ordre) pour le PDF
-      const photosAplaties = stationsListe.flatMap(
-        nom => (photosParStation[nom]?.apercus || [])
+      const response = await axios.post(
+        "http://127.0.0.1:8000/finaliser-analyse",
+        formData
       );
-      setApercusFinal(photosAplaties);
-
-      setEtapeAnalyse("resultat");
+      setResultat(response.data);
+      setVue("resultats");
     } catch (err) {
-      setErreur("Erreur lors de la finalisation du rapport. Vérifiez que le backend est bien lancé.");
+      setErreur("Erreur lors de la finalisation. Réessayez.");
     } finally {
-      setChargementFinalisation(false);
+      setChargement(false);
     }
   };
 
   // ------------------------------------------------------------
-  // COULEUR STATUT
+  // COULEUR ET LABEL SELON LE STATUT D'UNE STATION
   // ------------------------------------------------------------
   const couleurStatut = (statut) => {
-    if (statut === "conforme") return { bg: "#dcfce7", color: "#16a34a", label: "Conforme" };
-    if (statut === "insuffisant") return { bg: "#fee2e2", color: "#dc2626", label: "Insuffisant" };
-    if (statut === "exces") return { bg: "#ffedd5", color: "#ea580c", label: "Excès" };
-    return { bg: "#f1f5f9", color: "#64748b", label: statut };
+    if (statut === "conforme")    return { bg: COLORS.greenBg, color: COLORS.green, label: "Conforme" };
+    if (statut === "insuffisant") return { bg: COLORS.redBg, color: COLORS.red, label: "Insuffisant" };
+    if (statut === "exces")       return { bg: COLORS.orangeBg, color: COLORS.orange, label: "Excès" };
+    return { bg: COLORS.slate100, color: COLORS.slate500, label: statut };
   };
 
+  // Statistiques rapides du résultat
   const stats = resultat && resultat.stations ? {
     conformes:    resultat.stations.filter(s => s.statut === "conforme").length,
     insuffisants: resultat.stations.filter(s => s.statut === "insuffisant").length,
@@ -350,120 +406,35 @@ function App() {
   } : null;
 
   // ------------------------------------------------------------
-  // EXPORT PDF D'UNE ANALYSE DE L'HISTORIQUE
-  // ------------------------------------------------------------
-  const exporterPDFHistorique = (entry) => {
-    const doc = new jsPDF();
-    doc.setFontSize(20);
-    doc.setTextColor(30, 58, 95);
-    doc.text("Buffet Vision IA — Rapport de conformité", 14, 20);
-    doc.setFontSize(12);
-    doc.setTextColor(0, 0, 0);
-    doc.text(`Type de buffet : ${entry.type_buffet}`, 14, 35);
-    doc.text(`Classement : ${entry.etoiles} étoiles`, 14, 43);
-    doc.text(`Date : ${entry.date} à ${entry.heure}`, 14, 51);
-    doc.setFontSize(14);
-    doc.setTextColor(entry.conformite === "conforme" ? 22 : 220, entry.conformite === "conforme" ? 163 : 38, entry.conformite === "conforme" ? 74 : 38);
-    doc.text(`Conformité : ${entry.conformite.toUpperCase()}`, 14, 63);
-    doc.setFontSize(11);
-    doc.setTextColor(100, 100, 100);
-    doc.text(`Observations : ${entry.observations}`, 14, 73, { maxWidth: 180 });
-    autoTable(doc, {
-      startY: 90,
-      head: [["Station", "Présents", "Requis", "Manquants", "Supplémentaires", "Statut"]],
-      body: entry.stations.map((s) => [s.nom, s.presents, s.requis, s.manquants, s.supplementaires, s.statut.toUpperCase()]),
-      styles: { fontSize: 10 },
-      headStyles: { fillColor: [30, 58, 95], textColor: 255 },
-    });
-    doc.setFontSize(9);
-    doc.setTextColor(150, 150, 150);
-    doc.text("Généré par Buffet Vision IA — mëdina Group", 14, doc.internal.pageSize.height - 10);
-    doc.save(`rapport-buffet-${entry.date}-${entry.id}.pdf`);
-  };
-
-  // ------------------------------------------------------------
-  // EXPORT PDF RÉSULTAT ANALYSE EN COURS
+  // EXPORT PDF — Résultat de l'analyse en cours
   // ------------------------------------------------------------
   const exporterPDF = () => {
     const doc = new jsPDF();
-
     doc.setFontSize(20);
-    doc.setTextColor(30, 58, 95);
+    doc.setTextColor(27, 58, 107);
     doc.text("Buffet Vision IA — Rapport de conformité", 14, 20);
-
     doc.setFontSize(12);
     doc.setTextColor(0, 0, 0);
-    doc.text(`Type de buffet : ${resultat.type_buffet}`, 14, 35);
-    doc.text(`Classement : ${resultat.classement}`, 14, 43);
-    doc.text(`Date : ${new Date().toLocaleDateString("fr-FR")}`, 14, 51);
-    doc.text(`Photos analysées : ${resultat.nb_photos_analysees}`, 14, 59);
-
+    doc.text(`Type : ${resultat.type_buffet} | Classement : ${resultat.classement}`, 14, 35);
+    doc.text(`Date : ${new Date().toLocaleDateString("fr-FR")}`, 14, 43);
     doc.setFontSize(14);
     doc.setTextColor(
       resultat.conformite_globale === "conforme" ? 22 : 220,
       resultat.conformite_globale === "conforme" ? 163 : 38,
       resultat.conformite_globale === "conforme" ? 74 : 38
     );
-    doc.text(`Conformité : ${resultat.conformite_globale.toUpperCase()}`, 14, 70);
-    doc.text(`Score de conformité : ${resultat.score_conformite}%`, 14, 78);
-
-    doc.setFontSize(11);
+    doc.text(`Conformité : ${resultat.conformite_globale.toUpperCase()} — ${resultat.score_conformite}%`, 14, 55);
+    doc.setFontSize(10);
     doc.setTextColor(100, 100, 100);
-    doc.text(`Observations : ${resultat.observations}`, 14, 86, { maxWidth: 180 });
-
-    // --------------------------------------------------------
-    // TOUTES LES PHOTOS DU BUFFET (toutes stations confondues)
-    // --------------------------------------------------------
-    let startY = 100;
-    if (apercusFinal.length > 0) {
-      doc.setFontSize(11);
-      doc.setTextColor(30, 58, 95);
-      doc.text(`Photos du buffet (${apercusFinal.length}) :`, 14, startY);
-      startY += 5;
-
-      let x = 14;
-      let y = startY;
-      const largeur = 85;
-      const hauteur = 60;
-      const espacement = 5;
-
-      apercusFinal.forEach((apercu, index) => {
-        try {
-          doc.addImage(apercu, "JPEG", x, y, largeur, hauteur);
-          doc.setFontSize(8);
-          doc.setTextColor(100, 100, 100);
-          doc.text(`Photo ${index + 1}`, x, y + hauteur + 4);
-
-          if (index % 2 === 0) {
-            x = 14 + largeur + espacement;
-          } else {
-            x = 14;
-            y += hauteur + 10;
-            if (y > 250) {
-              doc.addPage();
-              y = 20;
-            }
-          }
-        } catch (e) {
-          console.error(`Erreur photo ${index + 1}`, e);
-        }
-      });
-
-      startY = y + hauteur + 15;
-      if (startY > 220) {
-        doc.addPage();
-        startY = 20;
-      }
-    }
-
+    doc.text(`Observations : ${resultat.observations}`, 14, 63, { maxWidth: 180 });
     autoTable(doc, {
-      startY: startY,
+      startY: 75,
       head: [["Station", "Présents", "Requis", "Manquants", "Supplémentaires", "Statut"]],
-      body: resultat.stations.map((s) => [
-        s.nom, s.presents, s.requis, s.manquants, s.supplementaires, s.statut.toUpperCase(),
+      body: resultat.stations.map(s => [
+        s.nom, s.presents, s.requis, s.manquants, s.supplementaires, s.statut.toUpperCase()
       ]),
-      styles: { fontSize: 10 },
-      headStyles: { fillColor: [30, 58, 95], textColor: 255 },
+      styles: { fontSize: 9 },
+      headStyles: { fillColor: [27, 58, 107], textColor: 255 },
       didParseCell: (data) => {
         if (data.column.index === 5 && data.section === "body") {
           const val = data.cell.raw;
@@ -473,133 +444,591 @@ function App() {
         }
       },
     });
-
-    doc.setFontSize(9);
+    doc.setFontSize(8);
     doc.setTextColor(150, 150, 150);
-    doc.text("Généré par Buffet Vision IA — mëdina Group", 14, doc.internal.pageSize.height - 10);
+    doc.text("Généré par Buffet Vision IA — médina Hotels & Resorts", 14, doc.internal.pageSize.height - 10);
     doc.save(`rapport-buffet-${new Date().toISOString().slice(0, 10)}.pdf`);
   };
 
   // ------------------------------------------------------------
-  // EXPORT EXCEL
+  // EXPORT PDF — Depuis l'historique
+  // ------------------------------------------------------------
+  const exporterPDFHistorique = (entry) => {
+    const doc = new jsPDF();
+    doc.setFontSize(20);
+    doc.setTextColor(27, 58, 107);
+    doc.text("Buffet Vision IA — Rapport de conformité", 14, 20);
+    doc.setFontSize(12);
+    doc.setTextColor(0, 0, 0);
+    doc.text(`Type : ${entry.type_buffet} | ${entry.etoiles} étoiles`, 14, 35);
+    doc.text(`Date : ${entry.date} à ${entry.heure}`, 14, 43);
+    doc.setFontSize(14);
+    doc.setTextColor(
+      entry.conformite === "conforme" ? 22 : 220,
+      entry.conformite === "conforme" ? 163 : 38,
+      entry.conformite === "conforme" ? 74 : 38
+    );
+    doc.text(`Conformité : ${entry.conformite.toUpperCase()} — ${entry.score_conformite}%`, 14, 55);
+    autoTable(doc, {
+      startY: 68,
+      head: [["Station", "Présents", "Requis", "Manquants", "Supplémentaires", "Statut"]],
+      body: entry.stations.map(s => [
+        s.nom, s.presents, s.requis, s.manquants, s.supplementaires, s.statut.toUpperCase()
+      ]),
+      styles: { fontSize: 9 },
+      headStyles: { fillColor: [27, 58, 107], textColor: 255 },
+    });
+    doc.setFontSize(8);
+    doc.setTextColor(150, 150, 150);
+    doc.text("Généré par Buffet Vision IA — médina Hotels & Resorts", 14, doc.internal.pageSize.height - 10);
+    doc.save(`rapport-${entry.id}-${entry.date}.pdf`);
+  };
+
+  // ------------------------------------------------------------
+  // EXPORT EXCEL — Historique filtré
   // ------------------------------------------------------------
   const exporterExcel = () => {
-    const donnees = historiqueTrie.map((entry) => ({
+    const donnees = historiqueTrie.map(entry => ({
       "N°": entry.id,
       "Date": entry.date,
       "Heure": entry.heure,
-      "Type de buffet": entry.type_buffet === "petit-dejeuner" ? "Petit-déjeuner" : entry.type_buffet === "dejeuner" ? "Déjeuner" : "Dîner",
+      "Type": entry.type_buffet === "petit-dejeuner" ? "Petit-déjeuner" :
+              entry.type_buffet === "dejeuner" ? "Déjeuner" : "Dîner",
       "Classement": `${entry.etoiles} étoiles`,
       "Conformité": entry.conformite === "conforme" ? "Conforme" : "Non conforme",
-      "Stations conformes": entry.stations.filter(s => s.statut === "conforme").length,
+      "Score %": entry.score_conformite,
+      "Conformes": entry.stations.filter(s => s.statut === "conforme").length,
       "Insuffisants": entry.stations.filter(s => s.statut === "insuffisant").length,
-      "Excès": entry.stations.filter(s => s.statut === "exces").length,
       "Observations": entry.observations,
     }));
     const ws = XLSX.utils.json_to_sheet(donnees);
-    ws["!cols"] = [{ wch: 5 }, { wch: 12 }, { wch: 10 }, { wch: 18 }, { wch: 14 }, { wch: 15 }, { wch: 18 }, { wch: 12 }, { wch: 8 }, { wch: 50 }];
+    ws["!cols"] = [
+      { wch: 5 }, { wch: 12 }, { wch: 10 }, { wch: 15 }, { wch: 12 },
+      { wch: 14 }, { wch: 8 }, { wch: 10 }, { wch: 12 }, { wch: 50 }
+    ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Historique Buffet");
-    const excelBuffer = XLSX.write(wb, { bookType: "xlsx", type: "array" });
-    saveAs(new Blob([excelBuffer], { type: "application/octet-stream" }), `historique-buffet-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    saveAs(
+      new Blob([XLSX.write(wb, { bookType: "xlsx", type: "array" })], { type: "application/octet-stream" }),
+      `historique-${new Date().toISOString().slice(0, 10)}.xlsx`
+    );
+  };
+
+  // ------------------------------------------------------------
+  // STYLE COMMUN — Boutons de sélection (type buffet / étoiles)
+  // ------------------------------------------------------------
+  const btnType = (actif) => ({
+    padding: "0.6rem 1rem",
+    borderRadius: "8px",
+    fontSize: "0.8rem",
+    fontWeight: "600",
+    cursor: "pointer",
+    textAlign: "center",
+    border: actif ? `1px solid ${COLORS.navy}` : `1px solid ${COLORS.slate200}`,
+    background: actif ? COLORS.navyLight : COLORS.white,
+    color: actif ? COLORS.navy : COLORS.slate700,
+    transition: "all 0.15s",
+  });
+
+  // Label de section (petits titres en majuscules)
+  const sectionLabel = {
+    display: "block", fontSize: "0.7rem", fontWeight: "700", color: COLORS.slate500,
+    textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: "0.6rem",
+  };
+
+  // Carte blanche standard
+  const card = {
+    background: COLORS.white,
+    border: `1px solid ${COLORS.slate200}`,
+    borderRadius: "12px",
+    padding: "1.5rem",
+    boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
   };
 
   // ============================================================
-  // STYLES COMMUNS
-  // ============================================================
-  const btnType = (actif) => ({
-    padding: "0.6rem 1.4rem",
-    borderRadius: "20px",
-    border: actif ? "2px solid #1e3a5f" : "2px solid #d1d5db",
-    background: actif ? "#1e3a5f" : "white",
-    color: actif ? "white" : "#374151",
-    cursor: "pointer",
-    fontWeight: "700",
-    fontSize: "0.95rem",
-    transition: "all 0.2s"
-  });
-
-  const btnEtoile = (val) => ({
-    padding: "0.5rem 1.2rem",
-    borderRadius: "20px",
-    border: etoiles === val ? "2px solid #1e3a5f" : "2px solid #d1d5db",
-    background: etoiles === val ? "#1e3a5f" : "white",
-    color: etoiles === val ? "white" : "#374151",
-    cursor: "pointer",
-    fontWeight: "600",
-    fontSize: "0.9rem"
-  });
-
-  const btnAction = (variante, desactive) => ({
-    padding: "0.8rem 1.4rem",
-    borderRadius: "10px",
-    border: "none",
-    fontSize: "0.9rem",
-    fontWeight: "700",
-    cursor: desactive ? "not-allowed" : "pointer",
-    opacity: desactive ? 0.5 : 1,
-    background:
-      variante === "primaire" ? "linear-gradient(135deg, #1e3a5f, #2d6a9f)" :
-      variante === "succes" ? "#16a34a" :
-      variante === "neutre" ? "#f1f5f9" :
-      variante === "danger" ? "#fee2e2" : "#f1f5f9",
-    color:
-      variante === "primaire" || variante === "succes" ? "white" :
-      variante === "danger" ? "#dc2626" : "#374151",
-  });
-
-  // ============================================================
-  // RENDU
+  // RENDU — Interface utilisateur
   // ============================================================
   return (
-    <div style={{ minHeight: "100vh", background: "#f5f7fa", fontFamily: "'Segoe UI', sans-serif", fontWeight: "400" }}>
+    <div style={{ minHeight: "100vh", background: COLORS.slate50, fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif", color: COLORS.slate900 }}>
 
       {/* --------------------------------------------------------
-          HEADER — Logo mëdina Group + Navigation
+          HEADER — Logo médina Hotels & Resorts + Navigation
       -------------------------------------------------------- */}
-      <div style={{ background: "white", borderBottom: "1px solid #e5e7eb", padding: "1rem 2rem" }}>
-        <div style={{ maxWidth: "1300px", margin: "0 auto", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-
-          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-            <span style={{ fontSize: "1.8rem" }}>🍽️</span>
-            <div>
-              <span style={{ fontSize: "1.6rem", fontWeight: "900", color: "#1e3a5f", fontStyle: "italic", letterSpacing: "-0.5px" }}>
-                më<span style={{ fontWeight: "400" }}>dina</span>
-              </span>
-              <span style={{ fontSize: "1.6rem", fontWeight: "300", color: "#1e3a5f" }}> Group</span>
-              <div style={{ fontSize: "0.72rem", color: "#6b7280", letterSpacing: "2px", textTransform: "uppercase", fontWeight: "600" }}>
-                Buffet Vision IA
-              </div>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", gap: "0.5rem" }}>
-            <button onClick={() => { setVue("analyse"); recommencerAnalyse(); }}
-              style={{ padding: "0.6rem 1.5rem", background: vue === "analyse" ? "#1e3a5f" : "transparent", color: vue === "analyse" ? "white" : "#374151", border: vue === "analyse" ? "none" : "1px solid #d1d5db", borderRadius: "8px", cursor: "pointer", fontWeight: "600", fontSize: "0.9rem" }}>
-              🔍 Nouvelle analyse
-            </button>
-            <button onClick={() => setVue("historique")}
-              style={{ padding: "0.6rem 1.5rem", background: vue === "historique" ? "#1e3a5f" : "transparent", color: vue === "historique" ? "white" : "#374151", border: vue === "historique" ? "none" : "1px solid #d1d5db", borderRadius: "8px", cursor: "pointer", fontWeight: "600", fontSize: "0.9rem" }}>
-              📋 Historique
-            </button>
-          </div>
+      <header style={{
+        background: COLORS.white, borderBottom: `1px solid ${COLORS.slate200}`,
+        padding: "1rem 2rem", display: "flex", alignItems: "center",
+        justifyContent: "space-between", position: "sticky", top: 0, zIndex: 50,
+      }}>
+        {/* Logo officiel + séparateur + badge produit */}
+        <div style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
+          <img
+            src="/logo-medina.png"
+            alt="médina Hotels & Resorts"
+            style={{ height: "62px", width: "auto", objectFit: "contain" }}
+          />
+          <div style={{ height: "24px", width: "1px", background: COLORS.slate200 }} />
+          <span style={{
+            background: COLORS.slate100, border: `1px solid ${COLORS.slate300}`,
+            color: COLORS.slate700, fontSize: "0.68rem", fontWeight: "600",
+            padding: "0.25rem 0.6rem", borderRadius: "6px",
+          }}>
+            Buffet Vision IA
+          </span>
         </div>
-      </div>
+
+        {/* Navigation */}
+        <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+          <button
+            onClick={() => setVue("accueil")}
+            style={{
+              padding: "0.5rem 1rem", borderRadius: "6px", fontSize: "0.75rem", fontWeight: "600",
+              cursor: "pointer",
+              border: ["accueil", "wizard", "resultats"].includes(vue) ? `1px solid ${COLORS.navy}` : `1px solid ${COLORS.slate300}`,
+              background: ["accueil", "wizard", "resultats"].includes(vue) ? COLORS.navy : COLORS.white,
+              color: ["accueil", "wizard", "resultats"].includes(vue) ? COLORS.white : COLORS.slate700,
+              transition: "all 0.15s",
+            }}>
+            + Nouvelle analyse
+          </button>
+          <button
+            onClick={() => setVue("historique")}
+            style={{
+              padding: "0.5rem 1rem", borderRadius: "6px", fontSize: "0.75rem", fontWeight: "600",
+              cursor: "pointer", display: "flex", alignItems: "center",
+              border: vue === "historique" ? `1px solid ${COLORS.navy}` : `1px solid ${COLORS.slate300}`,
+              background: vue === "historique" ? COLORS.navy : COLORS.white,
+              color: vue === "historique" ? COLORS.white : COLORS.slate700,
+            }}>
+            <IconHistory />
+            Historique
+          </button>
+        </div>
+      </header>
 
       <div style={{ maxWidth: "1300px", margin: "2rem auto", padding: "0 1.5rem" }}>
 
-        {vue === "historique" ? (
-          /* --------------------------------------------------------
-             VUE HISTORIQUE (inchangée)
-          -------------------------------------------------------- */
-          <div>
-            <h2 style={{ color: "#1e3a5f", marginBottom: "1.5rem", fontSize: "1.4rem" }}>📋 Historique des analyses</h2>
+        {/* ======================================================
+            VUE ACCUEIL — Choix type buffet + classement
+        ====================================================== */}
+        {vue === "accueil" && (
+          <div style={{ maxWidth: "700px", margin: "0 auto" }}>
+            <div style={{ textAlign: "center", marginBottom: "1.5rem" }}>
+              <h1 style={{ fontSize: "1.3rem", fontWeight: "700", color: COLORS.slate900, margin: "0 0 0.25rem" }}>
+                Nouvelle Analyse de Buffet
+              </h1>
+              <p style={{ fontSize: "0.8rem", color: COLORS.slate500, margin: 0 }}>
+                Sélectionnez la prestation et le niveau d'exigence avant de commencer l'inspection
+              </p>
+            </div>
 
-            <div style={{ background: "white", borderRadius: "12px", padding: "1.5rem", marginBottom: "1.5rem", boxShadow: "0 1px 4px rgba(0,0,0,0.06)", display: "flex", gap: "1rem", alignItems: "flex-end", flexWrap: "wrap" }}>
+            <div style={card}>
+
+              {/* 1. Type de buffet */}
+              <div style={{ marginBottom: "1.3rem" }}>
+                <span style={sectionLabel}>1. Type de buffet</span>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0.6rem" }}>
+                  {[
+                    { val: "petit-dejeuner", label: "Petit-déjeuner" },
+                    { val: "dejeuner",       label: "Déjeuner" },
+                    { val: "diner",          label: "Dîner" },
+                  ].map(opt => (
+                    <button key={opt.val} onClick={() => setTypeBuffet(opt.val)} style={btnType(typeBuffet === opt.val)}>
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 2. Classement (étoiles) */}
+              <div style={{ marginBottom: "1.3rem" }}>
+                <span style={sectionLabel}>2. Norme d'établissement</span>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.7rem" }}>
+                  {[
+                    { val: "4", label: "4 Étoiles", count: 4 },
+                    { val: "5", label: "5 Étoiles Luxe", count: 5 },
+                  ].map(item => (
+                    <button
+                      key={item.val}
+                      onClick={() => setEtoiles(item.val)}
+                      style={{
+                        padding: "0.75rem", borderRadius: "8px", cursor: "pointer", textAlign: "left",
+                        border: etoiles === item.val ? `1px solid ${COLORS.gold}` : `1px solid ${COLORS.slate200}`,
+                        background: etoiles === item.val ? COLORS.goldLight : COLORS.white,
+                      }}>
+                      <div style={{ display: "flex", marginBottom: "0.25rem" }}>
+                        {[...Array(item.count)].map((_, i) => <IconStar key={i} filled />)}
+                      </div>
+                      <div style={{ fontSize: "0.78rem", fontWeight: "700", color: etoiles === item.val ? COLORS.navy : COLORS.slate700 }}>
+                        {item.label}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 3. Résumé des groupes à analyser */}
+              <div style={{ marginBottom: "1.5rem" }}>
+                <span style={sectionLabel}>3. Périmètre du contrôle ({groupes.length} groupes)</span>
+                <div style={{ background: COLORS.slate50, border: `1px solid ${COLORS.slate200}`, borderRadius: "8px", padding: "0.9rem 1.1rem" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem" }}>
+                    {groupes.map((g, i) => (
+                      <div key={i} style={{ fontSize: "0.72rem", color: COLORS.slate600 }}>
+                        <span style={{ fontWeight: "600", color: COLORS.slate900 }}>{i + 1}. {g.nom} : </span>
+                        {g.stations.join(", ")}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Bouton démarrer */}
+              <button
+                onClick={demarrerWizard}
+                style={{
+                  width: "100%", padding: "0.85rem", background: COLORS.navy, color: COLORS.white,
+                  border: "none", borderRadius: "8px", fontSize: "0.85rem", fontWeight: "600",
+                  cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center",
+                }}>
+                <IconSparkles />
+                Démarrer l'analyse groupe par groupe
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ======================================================
+            VUE WIZARD — Groupe par groupe
+        ====================================================== */}
+        {vue === "wizard" && groupeCourant && (
+          <div style={{ maxWidth: "780px", margin: "0 auto" }}>
+
+            {/* Barre d'onglets horizontale — un onglet par groupe, soulignement sur l'étape active */}
+            <div style={{ display: "flex", gap: "1.8rem", borderBottom: `1px solid ${COLORS.slate200}`, marginBottom: "1.5rem", overflowX: "auto" }}>
+              {groupes.map((g, i) => (
+                <div
+                  key={i}
+                  title={g.nom}
+                  style={{
+                    paddingBottom: "0.7rem",
+                    whiteSpace: "nowrap",
+                    fontSize: "0.78rem",
+                    fontWeight: i === etapeActuelle ? "700" : "500",
+                    color: i === etapeActuelle ? COLORS.navy : COLORS.slate400,
+                    borderBottom: i === etapeActuelle ? `2px solid ${COLORS.navy}` : "2px solid transparent",
+                    marginBottom: "-1px",
+                    cursor: "default",
+                  }}>
+                  {i + 1}. {g.nom}
+                </div>
+              ))}
+            </div>
+
+            {/* Garde-fou rate limit */}
+            {totalPhotos >= 12 && (
+              <div style={{ background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "8px", padding: "0.7rem 1rem", marginBottom: "1rem" }}>
+                <p style={{ margin: 0, color: "#92400e", fontSize: "0.78rem", fontWeight: "600" }}>
+                  {totalPhotos} photos analysées — vous approchez la limite de requêtes IA par minute. L'analyse peut prendre plus de temps.
+                </p>
+              </div>
+            )}
+
+            {/* Carte du groupe courant */}
+            <div style={card}>
+
+              {/* Titre et badges de stations */}
+              <div style={{ textAlign: "center", marginBottom: "1.3rem" }}>
+                <span style={{
+                  background: COLORS.navyLight, color: COLORS.navy, fontSize: "0.65rem", fontWeight: "700",
+                  padding: "0.2rem 0.55rem", borderRadius: "4px", textTransform: "uppercase",
+                }}>
+                  Étape {etapeActuelle + 1} sur {groupes.length}
+                </span>
+                <h2 style={{ fontSize: "1.15rem", fontWeight: "700", color: COLORS.slate900, margin: "0.5rem 0 0.25rem" }}>
+                  Inspection : Groupe {groupeCourant.nom}
+                </h2>
+                <p style={{ fontSize: "0.78rem", color: COLORS.slate500, margin: "0 0 0.6rem" }}>
+                  Stations requises pour la conformité :
+                </p>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", justifyContent: "center" }}>
+                  {groupeCourant.stations.map(s => (
+                    <span key={s} style={{
+                      background: COLORS.slate100, border: `1px solid ${COLORS.slate300}`, color: COLORS.slate700,
+                      fontSize: "0.72rem", fontWeight: "500", padding: "0.2rem 0.55rem", borderRadius: "4px",
+                    }}>
+                      {s}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {/* Résultats après analyse du groupe */}
+              {groupeAnalyse && (
+                <div style={{ marginBottom: "1.3rem" }}>
+                  {groupeCourant.stations.map(nomStation => {
+                    const res = stationsAnalysees[nomStation];
+                    if (!res) return null;
+                    const s = couleurStatut(res.statut);
+                    return (
+                      <div key={nomStation} style={{
+                        display: "flex", justifyContent: "space-between", alignItems: "center",
+                        padding: "0.55rem 0.9rem", background: s.bg, borderRadius: "8px", marginBottom: "0.4rem"
+                      }}>
+                        <span style={{ fontWeight: "600", color: COLORS.slate900, fontSize: "0.82rem" }}>{nomStation}</span>
+                        <div style={{ display: "flex", alignItems: "center", gap: "0.7rem" }}>
+                          <span style={{ color: COLORS.slate500, fontSize: "0.75rem" }}>{res.presents}/{res.requis} éléments</span>
+                          <span style={{
+                            display: "flex", alignItems: "center", gap: "4px",
+                            background: s.color, color: "white", padding: "0.18rem 0.55rem", borderRadius: "12px",
+                            fontSize: "0.7rem", fontWeight: "700",
+                          }}>
+                            {res.statut === "conforme" ? <IconCheck size={11} color="white" /> : <IconX size={11} color="white" />}
+                            {s.label}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Zone upload photos (visible avant analyse) */}
+              {!groupeAnalyse && (
+                <div style={{ marginBottom: "1.3rem" }}>
+
+                  {/* Aperçus déjà ajoutés */}
+                  {apercusGroupe.length > 0 && (
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(100px, 1fr))", gap: "0.55rem", marginBottom: "0.8rem" }}>
+                      {apercusGroupe.map((apercu, index) => (
+                        <div key={index} style={{ position: "relative" }}>
+                          <img src={apercu} alt={`Photo ${index + 1}`}
+                            style={{ width: "100%", height: "80px", objectFit: "cover", borderRadius: "6px", border: `1px solid ${COLORS.slate300}` }} />
+                          <button onClick={() => supprimerPhotoGroupe(index)}
+                            style={{ position: "absolute", top: "3px", right: "3px", background: COLORS.red, color: "white", border: "none", borderRadius: "50%", width: "18px", height: "18px", cursor: "pointer", fontSize: "0.65rem" }}>
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Dropzone */}
+                  <div
+                    onClick={() => document.getElementById("fileInputGroupe").click()}
+                    style={{
+                      border: `2px dashed ${COLORS.slate300}`, borderRadius: "8px", padding: "1.6rem",
+                      textAlign: "center", background: COLORS.slate50, cursor: "pointer",
+                    }}>
+                    <div style={{ display: "flex", justifyContent: "center" }}>
+                      <IconCamera />
+                    </div>
+                    <div style={{ fontSize: "0.78rem", fontWeight: "600", color: COLORS.slate700 }}>
+                      Glissez vos photos ici ou cliquez pour parcourir
+                    </div>
+                    <div style={{ fontSize: "0.68rem", color: COLORS.slate400, marginTop: "0.25rem" }}>
+                      Prenez plusieurs angles des stations pour maximiser la précision IA (JPG, PNG)
+                    </div>
+                  </div>
+                  <input id="fileInputGroupe" type="file" accept="image/*" multiple onChange={handleImagesGroupe} style={{ display: "none" }} />
+                </div>
+              )}
+
+              {/* Message d'erreur */}
+              {erreur && (
+                <div style={{ background: COLORS.redBg, padding: "0.7rem", borderRadius: "8px", color: COLORS.red, marginBottom: "1rem", fontSize: "0.78rem" }}>
+                  {erreur}
+                </div>
+              )}
+
+              {/* Boutons d'action */}
+              <div style={{ display: "flex", gap: "0.7rem" }}>
+
+                {/* Bouton analyser ce groupe */}
+                {!groupeAnalyse && (
+                  <button
+                    onClick={analyserGroupe}
+                    disabled={imagesGroupe.length === 0 || analyseEnCours}
+                    style={{
+                      flex: 1, padding: "0.75rem",
+                      background: (imagesGroupe.length === 0 || analyseEnCours) ? COLORS.slate400 : COLORS.navy,
+                      color: "white", border: "none", borderRadius: "8px",
+                      fontSize: "0.82rem", fontWeight: "600",
+                      cursor: (imagesGroupe.length === 0 || analyseEnCours) ? "not-allowed" : "pointer",
+                      display: "flex", alignItems: "center", justifyContent: "center",
+                    }}>
+                    {analyseEnCours ? "Analyse en cours..." : `Lancer l'analyse du Groupe ${groupeCourant.nom}`}
+                  </button>
+                )}
+
+                {/* Bouton groupe suivant (après analyse) */}
+                {groupeAnalyse && (
+                  <button onClick={allerGroupeSuivant}
+                    style={{
+                      flex: 1, padding: "0.75rem", background: COLORS.green, color: "white", border: "none",
+                      borderRadius: "8px", fontSize: "0.82rem", fontWeight: "600", cursor: "pointer",
+                      display: "flex", alignItems: "center", justifyContent: "center",
+                    }}>
+                    {etapeActuelle < groupes.length - 1 ? <>Groupe suivant<IconArrowRight /></> : "Voir le rapport final"}
+                  </button>
+                )}
+
+                {/* Bouton passer ce groupe */}
+                {!groupeAnalyse && (
+                  <button onClick={passerGroupe}
+                    style={{
+                      padding: "0.75rem 1.3rem", background: COLORS.white, border: `1px solid ${COLORS.slate300}`,
+                      borderRadius: "8px", cursor: "pointer", color: COLORS.slate600, fontSize: "0.8rem", fontWeight: "600",
+                      whiteSpace: "nowrap",
+                    }}>
+                    Passer ce groupe
+                  </button>
+                )}
+              </div>
+
+              {/* Récapitulatif des stations déjà analysées */}
+              {Object.keys(stationsAnalysees).length > 0 && (
+                <div style={{ marginTop: "1.3rem", borderTop: `1px solid ${COLORS.slate100}`, paddingTop: "0.9rem" }}>
+                  <p style={{ margin: "0 0 0.5rem", fontSize: "0.68rem", fontWeight: "700", color: COLORS.slate500, textTransform: "uppercase" }}>
+                    Stations analysées ({Object.keys(stationsAnalysees).length})
+                  </p>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
+                    {Object.entries(stationsAnalysees).map(([nom, res]) => (
+                      <span key={nom} style={{
+                        display: "flex", alignItems: "center", gap: "4px",
+                        padding: "0.2rem 0.55rem", borderRadius: "12px", fontSize: "0.7rem", fontWeight: "600",
+                        background: res.statut === "conforme" ? COLORS.greenBg : COLORS.redBg,
+                        color: res.statut === "conforme" ? COLORS.green : COLORS.red,
+                      }}>
+                        {res.statut === "conforme" ? <IconCheck size={10} /> : <IconX size={10} />}
+                        {nom}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ======================================================
+            VUE RÉSULTATS — Rapport de conformité final
+        ====================================================== */}
+        {vue === "resultats" && resultat && (
+          <div style={{ maxWidth: "900px", margin: "0 auto" }}>
+
+            {/* Bannière conformité + 3 compteurs */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr auto auto auto", gap: "1rem", marginBottom: "1.5rem", alignItems: "stretch" }}>
+              <div style={{
+                background: resultat.conformite_globale === "conforme" ? COLORS.green : COLORS.red,
+                padding: "1.2rem 1.5rem", borderRadius: "12px", color: "white"
+              }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "1.1rem", fontWeight: "700" }}>
+                  {resultat.conformite_globale === "conforme" ? <IconCheck color="white" /> : <IconX color="white" />}
+                  {resultat.conformite_globale === "conforme" ? "Conforme" : "Non Conforme"}
+                </div>
+                <div style={{ fontSize: "2.3rem", fontWeight: "800", margin: "0.3rem 0" }}>
+                  {resultat.score_conformite}%
+                </div>
+                <div style={{ opacity: 0.85, fontSize: "0.8rem" }}>{resultat.observations}</div>
+              </div>
+
+              {stats && [
+                { label: "Conformes",    value: stats.conformes,    color: COLORS.green,  bg: COLORS.greenBg },
+                { label: "Insuffisants", value: stats.insuffisants, color: COLORS.red,     bg: COLORS.redBg },
+                { label: "En excès",     value: stats.exces,        color: COLORS.orange,  bg: COLORS.orangeBg },
+              ].map((s, i) => (
+                <div key={i} style={{ background: s.bg, borderRadius: "12px", padding: "1rem 1.4rem", textAlign: "center", minWidth: "90px" }}>
+                  <div style={{ fontSize: "1.8rem", fontWeight: "800", color: s.color }}>{s.value}</div>
+                  <div style={{ color: s.color, fontWeight: "600", fontSize: "0.78rem" }}>{s.label}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Boutons export et nouvelle analyse */}
+            <div style={{ display: "flex", gap: "1rem", marginBottom: "1.5rem" }}>
+              <button onClick={exporterPDF}
+                style={{
+                  flex: 1, padding: "0.75rem", background: COLORS.navy, color: "white", border: "none",
+                  borderRadius: "8px", fontSize: "0.85rem", fontWeight: "600", cursor: "pointer",
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                }}>
+                <IconDownload />Exporter PDF
+              </button>
+              <button onClick={() => setVue("accueil")}
+                style={{
+                  flex: 1, padding: "0.75rem", background: COLORS.white, border: `1px solid ${COLORS.slate300}`,
+                  borderRadius: "8px", fontSize: "0.85rem", fontWeight: "600", cursor: "pointer", color: COLORS.slate700,
+                }}>
+                Nouvelle analyse
+              </button>
+            </div>
+
+            {/* Tableau détaillé par station */}
+            <div style={{ background: COLORS.white, borderRadius: "12px", overflow: "hidden", border: `1px solid ${COLORS.slate200}` }}>
+              <div style={{ padding: "0.9rem 1.4rem", background: COLORS.navy, color: "white" }}>
+                <h3 style={{ margin: 0, fontSize: "0.9rem" }}>Détail par station</h3>
+              </div>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
+                <thead>
+                  <tr style={{ background: COLORS.slate50 }}>
+                    {["Station", "Présents", "Requis", "Manquants", "Supplémentaires", "Statut"].map(h => (
+                      <th key={h} style={{ padding: "0.7rem 0.9rem", textAlign: "center", color: COLORS.slate700, fontWeight: "600", fontSize: "0.78rem", borderBottom: `2px solid ${COLORS.slate200}` }}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {resultat.stations.map((station, index) => {
+                    const s = couleurStatut(station.statut);
+                    return (
+                      <tr key={index} style={{ background: index % 2 === 0 ? "white" : COLORS.slate50, borderBottom: `1px solid ${COLORS.slate100}` }}>
+                        <td style={{ padding: "0.65rem 0.9rem", fontWeight: "500", color: COLORS.slate900 }}>{station.nom}</td>
+                        <td style={{ padding: "0.65rem", textAlign: "center", fontWeight: "700", color: COLORS.navy }}>{station.presents}</td>
+                        <td style={{ padding: "0.65rem", textAlign: "center", color: COLORS.slate500 }}>{station.requis}</td>
+                        <td style={{ padding: "0.65rem", textAlign: "center", color: station.manquants > 0 ? COLORS.red : COLORS.slate500, fontWeight: station.manquants > 0 ? "700" : "400" }}>{station.manquants}</td>
+                        <td style={{ padding: "0.65rem", textAlign: "center", color: station.supplementaires > 0 ? COLORS.orange : COLORS.slate500 }}>{station.supplementaires}</td>
+                        <td style={{ padding: "0.65rem", textAlign: "center" }}>
+                          <span style={{ background: s.bg, color: s.color, padding: "0.22rem 0.7rem", borderRadius: "20px", fontSize: "0.72rem", fontWeight: "700" }}>
+                            {s.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* ======================================================
+            VUE HISTORIQUE — Tableau style Excel
+        ====================================================== */}
+        {vue === "historique" && (
+          <div>
+            {/* Barre d'outils */}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem" }}>
+              <h2 style={{ margin: 0, color: COLORS.slate900, fontSize: "1.1rem" }}>Historique des analyses</h2>
+              <div style={{ display: "flex", gap: "0.8rem", alignItems: "center" }}>
+                <span style={{ color: COLORS.slate500, fontSize: "0.82rem" }}>
+                  {historiqueTrie.length} analyse(s)
+                </span>
+                <button onClick={exporterExcel} disabled={historiqueTrie.length === 0}
+                  style={{
+                    padding: "0.55rem 1.1rem", background: historiqueTrie.length === 0 ? COLORS.slate400 : COLORS.green,
+                    color: "white", border: "none", borderRadius: "8px",
+                    cursor: historiqueTrie.length === 0 ? "not-allowed" : "pointer", fontWeight: "600", fontSize: "0.8rem",
+                    display: "flex", alignItems: "center",
+                  }}>
+                  <IconDownload />Exporter Excel
+                </button>
+              </div>
+            </div>
+
+            {/* Filtres */}
+            <div style={{ background: COLORS.white, border: `1px solid ${COLORS.slate200}`, borderRadius: "12px", padding: "1.3rem", marginBottom: "1.5rem", display: "flex", gap: "1rem", alignItems: "flex-end", flexWrap: "wrap" }}>
               <div>
-                <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "600", color: "#6b7280", marginBottom: "0.3rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>Type de buffet</label>
-                <select value={filtreType} onChange={(e) => setFiltreType(e.target.value)}
-                  style={{ padding: "0.5rem 0.8rem", borderRadius: "8px", border: "1px solid #d1d5db", fontSize: "0.9rem", background: "white" }}>
+                <label style={sectionLabel}>Type</label>
+                <select value={filtreType} onChange={e => setFiltreType(e.target.value)}
+                  style={{ padding: "0.45rem 0.7rem", borderRadius: "8px", border: `1px solid ${COLORS.slate300}`, fontSize: "0.82rem" }}>
                   <option value="">Tous</option>
                   <option value="petit-dejeuner">Petit-déjeuner</option>
                   <option value="dejeuner">Déjeuner</option>
@@ -607,54 +1036,55 @@ function App() {
                 </select>
               </div>
               <div>
-                <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "600", color: "#6b7280", marginBottom: "0.3rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>Conformité</label>
-                <select value={filtreConformite} onChange={(e) => setFiltreConformite(e.target.value)}
-                  style={{ padding: "0.5rem 0.8rem", borderRadius: "8px", border: "1px solid #d1d5db", fontSize: "0.9rem", background: "white" }}>
+                <label style={sectionLabel}>Conformité</label>
+                <select value={filtreConformite} onChange={e => setFiltreConformite(e.target.value)}
+                  style={{ padding: "0.45rem 0.7rem", borderRadius: "8px", border: `1px solid ${COLORS.slate300}`, fontSize: "0.82rem" }}>
                   <option value="">Tous</option>
                   <option value="conforme">Conforme</option>
                   <option value="non conforme">Non conforme</option>
                 </select>
               </div>
               <div>
-                <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "600", color: "#6b7280", marginBottom: "0.3rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>Date début</label>
-                <input type="date" value={filtreDateDebut} onChange={(e) => setFiltreDateDebut(e.target.value)}
-                  style={{ padding: "0.5rem 0.8rem", borderRadius: "8px", border: "1px solid #d1d5db", fontSize: "0.9rem" }} />
+                <label style={sectionLabel}>Date début</label>
+                <input type="date" value={filtreDateDebut} onChange={e => setFiltreDateDebut(e.target.value)}
+                  style={{ padding: "0.45rem 0.7rem", borderRadius: "8px", border: `1px solid ${COLORS.slate300}`, fontSize: "0.82rem" }} />
               </div>
               <div>
-                <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "600", color: "#6b7280", marginBottom: "0.3rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>Date fin</label>
-                <input type="date" value={filtreDateFin} onChange={(e) => setFiltreDateFin(e.target.value)}
-                  style={{ padding: "0.5rem 0.8rem", borderRadius: "8px", border: "1px solid #d1d5db", fontSize: "0.9rem" }} />
+                <label style={sectionLabel}>Date fin</label>
+                <input type="date" value={filtreDateFin} onChange={e => setFiltreDateFin(e.target.value)}
+                  style={{ padding: "0.45rem 0.7rem", borderRadius: "8px", border: `1px solid ${COLORS.slate300}`, fontSize: "0.82rem" }} />
               </div>
               <button onClick={() => { setFiltreType(""); setFiltreConformite(""); setFiltreDateDebut(""); setFiltreDateFin(""); }}
-                style={{ padding: "0.5rem 1rem", background: "#f1f5f9", border: "1px solid #d1d5db", borderRadius: "8px", cursor: "pointer", fontSize: "0.85rem", color: "#374151" }}>
-                🔄 Réinitialiser
-              </button>
-              <button onClick={exporterExcel} disabled={historiqueTrie.length === 0}
-                style={{ padding: "0.5rem 1.2rem", background: historiqueTrie.length === 0 ? "#94a3b8" : "#16a34a", color: "white", border: "none", borderRadius: "8px", cursor: historiqueTrie.length === 0 ? "not-allowed" : "pointer", fontWeight: "600", fontSize: "0.85rem", marginLeft: "auto" }}>
-                📊 Exporter Excel
+                style={{
+                  padding: "0.45rem 0.9rem", background: COLORS.slate100, border: `1px solid ${COLORS.slate300}`,
+                  borderRadius: "8px", cursor: "pointer", fontSize: "0.78rem", color: COLORS.slate700,
+                  display: "flex", alignItems: "center",
+                }}>
+                <IconRefresh />Réinitialiser
               </button>
             </div>
 
-            <div style={{ background: "white", borderRadius: "12px", overflow: "hidden", boxShadow: "0 1px 4px rgba(0,0,0,0.06)" }}>
+            {/* Tableau historique */}
+            <div style={{ background: COLORS.white, borderRadius: "12px", overflow: "hidden", border: `1px solid ${COLORS.slate200}` }}>
               <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.88rem" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
                   <thead>
-                    <tr style={{ background: "#1e3a5f", color: "white" }}>
+                    <tr style={{ background: COLORS.navy, color: "white" }}>
                       {[
-                        { label: "N°", col: "id" },
-                        { label: "Date", col: "date" },
-                        { label: "Heure", col: "heure" },
-                        { label: "Type", col: "type_buffet" },
-                        { label: "Étoiles", col: "etoiles" },
-                        { label: "Conformité", col: "conformite" },
-                        { label: "Stations conformes", col: null },
-                        { label: "Insuffisants", col: null },
-                        { label: "Excès", col: null },
-                        { label: "Observations", col: null },
-                        { label: "Actions", col: null },
+                        { label: "N°",         col: "id" },
+                        { label: "Date",        col: "date" },
+                        { label: "Heure",       col: "heure" },
+                        { label: "Type",        col: "type_buffet" },
+                        { label: "Étoiles",     col: "etoiles" },
+                        { label: "Conformité",  col: "conformite" },
+                        { label: "Score",       col: null },
+                        { label: "OK",          col: null },
+                        { label: "KO",          col: null },
+                        { label: "Observations",col: null },
+                        { label: "Actions",     col: null },
                       ].map((col, i) => (
                         <th key={i} onClick={() => col.col && changerTri(col.col)}
-                          style={{ padding: "0.9rem 0.8rem", textAlign: "left", fontWeight: "600", fontSize: "0.82rem", cursor: col.col ? "pointer" : "default", whiteSpace: "nowrap", borderRight: "1px solid rgba(255,255,255,0.1)" }}>
+                          style={{ padding: "0.85rem 0.8rem", textAlign: "left", fontWeight: "600", fontSize: "0.78rem", cursor: col.col ? "pointer" : "default", whiteSpace: "nowrap", borderRight: "1px solid rgba(255,255,255,0.1)" }}>
                           {col.label}{col.col && iconeeTri(col.col)}
                         </th>
                       ))}
@@ -663,51 +1093,60 @@ function App() {
                   <tbody>
                     {historiqueTrie.length === 0 ? (
                       <tr>
-                        <td colSpan={11} style={{ padding: "3rem", textAlign: "center", color: "#9ca3af" }}>
+                        <td colSpan={11} style={{ padding: "3rem", textAlign: "center", color: COLORS.slate400 }}>
                           Aucune analyse trouvée.
                         </td>
                       </tr>
                     ) : (
                       historiqueTrie.map((entry, index) => {
-                        const conformes = entry.stations.filter(s => s.statut === "conforme").length;
+                        const conformes    = entry.stations.filter(s => s.statut === "conforme").length;
                         const insuffisants = entry.stations.filter(s => s.statut === "insuffisant").length;
-                        const exces = entry.stations.filter(s => s.statut === "exces").length;
                         return (
-                          <tr key={entry.id} style={{ background: index % 2 === 0 ? "white" : "#fafbfc", borderBottom: "1px solid #f3f4f6" }}>
-                            <td style={{ padding: "0.8rem", color: "#9ca3af", fontWeight: "600" }}>#{entry.id}</td>
-                            <td style={{ padding: "0.8rem", fontWeight: "500" }}>{entry.date}</td>
-                            <td style={{ padding: "0.8rem", color: "#6b7280" }}>{entry.heure}</td>
-                            <td style={{ padding: "0.8rem" }}>
+                          <tr key={entry.id} style={{ background: index % 2 === 0 ? "white" : COLORS.slate50, borderBottom: `1px solid ${COLORS.slate100}` }}>
+                            <td style={{ padding: "0.75rem", color: COLORS.slate400, fontWeight: "600" }}>#{entry.id}</td>
+                            <td style={{ padding: "0.75rem", fontWeight: "500" }}>{entry.date}</td>
+                            <td style={{ padding: "0.75rem", color: COLORS.slate500 }}>{entry.heure}</td>
+                            <td style={{ padding: "0.75rem", whiteSpace: "nowrap" }}>
                               {entry.type_buffet === "petit-dejeuner" ? "Petit-déjeuner" :
-                                entry.type_buffet === "dejeuner" ? "Déjeuner" : "Dîner"}
+                               entry.type_buffet === "dejeuner" ? "Déjeuner" : "Dîner"}
                             </td>
-                            <td style={{ padding: "0.8rem" }}>{"⭐".repeat(parseInt(entry.etoiles))}</td>
-                            <td style={{ padding: "0.8rem" }}>
-                              <span style={{ padding: "0.25rem 0.75rem", borderRadius: "20px", fontSize: "0.78rem", fontWeight: "700", background: entry.conformite === "conforme" ? "#dcfce7" : "#fee2e2", color: entry.conformite === "conforme" ? "#16a34a" : "#dc2626" }}>
-                                {entry.conformite === "conforme" ? "Conforme" : "Insuffisant"}
+                            <td style={{ padding: "0.75rem" }}>
+                              <div style={{ display: "flex" }}>
+                                {[...Array(parseInt(entry.etoiles))].map((_, i) => <IconStar key={i} filled size={11} />)}
+                              </div>
+                            </td>
+                            <td style={{ padding: "0.75rem" }}>
+                              <span style={{
+                                padding: "0.22rem 0.7rem", borderRadius: "20px", fontSize: "0.72rem", fontWeight: "700",
+                                background: entry.conformite === "conforme" ? COLORS.greenBg : COLORS.redBg,
+                                color: entry.conformite === "conforme" ? COLORS.green : COLORS.red
+                              }}>
+                                {entry.conformite === "conforme" ? "Conforme" : "Non conforme"}
                               </span>
                             </td>
-                            <td style={{ padding: "0.8rem", textAlign: "center", color: "#16a34a", fontWeight: "700" }}>{conformes}</td>
-                            <td style={{ padding: "0.8rem", textAlign: "center", color: "#dc2626", fontWeight: "700" }}>{insuffisants}</td>
-                            <td style={{ padding: "0.8rem", textAlign: "center", color: "#ea580c", fontWeight: "700" }}>{exces}</td>
-                            <td style={{ padding: "0.8rem", color: "#6b7280", fontSize: "0.82rem", maxWidth: "200px" }}>
+                            <td style={{ padding: "0.75rem", textAlign: "center", fontWeight: "700", color: entry.score_conformite >= 80 ? COLORS.green : COLORS.red }}>
+                              {entry.score_conformite}%
+                            </td>
+                            <td style={{ padding: "0.75rem", textAlign: "center", color: COLORS.green, fontWeight: "700" }}>{conformes}</td>
+                            <td style={{ padding: "0.75rem", textAlign: "center", color: COLORS.red, fontWeight: "700" }}>{insuffisants}</td>
+                            <td style={{ padding: "0.75rem", color: COLORS.slate500, fontSize: "0.78rem", maxWidth: "200px" }}>
                               <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={entry.observations}>
                                 {entry.observations}
                               </div>
                             </td>
-                            <td style={{ padding: "0.8rem" }}>
+                            <td style={{ padding: "0.75rem" }}>
                               <div style={{ display: "flex", gap: "0.4rem" }}>
-                                <button onClick={() => setAnalyseDetail(entry)} title="Voir le détail"
-                                  style={{ background: "#eff6ff", color: "#2563eb", border: "none", borderRadius: "6px", padding: "0.3rem 0.6rem", cursor: "pointer", fontSize: "1rem" }}>
-                                  👁️
+                                <button onClick={() => setAnalyseDetail(entry)} title="Voir détail"
+                                  style={{ background: "#eff6ff", color: "#2563eb", border: "none", borderRadius: "6px", padding: "0.35rem 0.5rem", cursor: "pointer", display: "flex", alignItems: "center" }}>
+                                  <IconEye />
                                 </button>
                                 <button onClick={() => exporterPDFHistorique(entry)} title="Télécharger PDF"
-                                  style={{ background: "#f0fdf4", color: "#16a34a", border: "none", borderRadius: "6px", padding: "0.3rem 0.6rem", cursor: "pointer", fontSize: "1rem" }}>
-                                  📄
+                                  style={{ background: COLORS.greenBg, color: COLORS.green, border: "none", borderRadius: "6px", padding: "0.35rem 0.5rem", cursor: "pointer", display: "flex", alignItems: "center" }}>
+                                  <IconDownload size={14} style={{ margin: 0 }} />
                                 </button>
                                 <button onClick={() => supprimerAnalyse(entry.id)} title="Supprimer"
-                                  style={{ background: "#fee2e2", color: "#dc2626", border: "none", borderRadius: "6px", padding: "0.3rem 0.6rem", cursor: "pointer", fontSize: "1rem" }}>
-                                  🗑️
+                                  style={{ background: COLORS.redBg, color: COLORS.red, border: "none", borderRadius: "6px", padding: "0.35rem 0.5rem", cursor: "pointer", display: "flex", alignItems: "center" }}>
+                                  <IconTrash />
                                 </button>
                               </div>
                             </td>
@@ -719,327 +1158,53 @@ function App() {
                 </table>
               </div>
 
+              {/* Pied de tableau résumé */}
               {historiqueTrie.length > 0 && (
-                <div style={{ padding: "0.8rem 1.5rem", background: "#f8faff", borderTop: "1px solid #e5e7eb", display: "flex", justifyContent: "space-between", fontSize: "0.85rem", color: "#6b7280" }}>
+                <div style={{ padding: "0.75rem 1.4rem", background: COLORS.slate50, borderTop: `1px solid ${COLORS.slate200}`, display: "flex", justifyContent: "space-between", fontSize: "0.8rem", color: COLORS.slate500 }}>
                   <span>Total : <strong>{historiqueTrie.length}</strong> analyse(s)</span>
                   <span>
-                    Conformes : <strong style={{ color: "#16a34a" }}>{historiqueTrie.filter(e => e.conformite === "conforme").length}</strong>
+                    Conformes : <strong style={{ color: COLORS.green }}>{historiqueTrie.filter(e => e.conformite === "conforme").length}</strong>
                     {" | "}
-                    Non conformes : <strong style={{ color: "#dc2626" }}>{historiqueTrie.filter(e => e.conformite !== "conforme").length}</strong>
+                    Non conformes : <strong style={{ color: COLORS.red }}>{historiqueTrie.filter(e => e.conformite !== "conforme").length}</strong>
                   </span>
                 </div>
               )}
             </div>
           </div>
-
-        ) : (
-          /* --------------------------------------------------------
-             VUE ANALYSE — 3 étapes : config → wizard → résultat
-          -------------------------------------------------------- */
-          <div style={{ maxWidth: "850px", margin: "0 auto" }}>
-
-            {/* ====================================================
-                ÉTAPE 1 — CONFIGURATION (type de buffet + étoiles)
-            ==================================================== */}
-            {etapeAnalyse === "config" && (
-              <>
-                <h2 style={{ color: "#1e3a5f", marginBottom: "1.5rem", fontSize: "1.5rem", fontWeight: "800", textAlign: "center" }}>Nouvelle Analyse</h2>
-
-                <div style={{ background: "white", borderRadius: "16px", padding: "2rem", boxShadow: "0 1px 4px rgba(0,0,0,0.08)", marginBottom: "1.5rem" }}>
-
-                  <div style={{ marginBottom: "1.5rem" }}>
-                    <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "700", color: "#1e3a5f", marginBottom: "0.6rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                      Type de buffet
-                    </label>
-                    <div style={{ display: "flex", gap: "0.6rem" }}>
-                      {[
-                        { val: "petit-dejeuner", label: "Petit-déjeuner" },
-                        { val: "dejeuner", label: "Déjeuner" },
-                        { val: "diner", label: "Dîner" },
-                      ].map(opt => (
-                        <button key={opt.val} onClick={() => setTypeBuffet(opt.val)} style={btnType(typeBuffet === opt.val)}>
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div style={{ marginBottom: "1.5rem" }}>
-                    <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "700", color: "#1e3a5f", marginBottom: "0.6rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                      Classement
-                    </label>
-                    <div style={{ display: "flex", gap: "0.6rem" }}>
-                      <button onClick={() => setEtoiles("4")} style={btnEtoile("4")}>4★</button>
-                      <button onClick={() => setEtoiles("5")} style={btnEtoile("5")}>5★</button>
-                    </div>
-                  </div>
-
-                  <div style={{ background: "#f8faff", border: "1px solid #dbeafe", borderRadius: "10px", padding: "0.9rem 1.1rem", marginBottom: "1.5rem", fontSize: "0.85rem", color: "#1e3a5f" }}>
-                    ℹ️ L'analyse se fait <strong>station par station</strong> ({(STATIONS[typeBuffet]?.[etoiles] || []).length} stations pour ce buffet).
-                    Vous prendrez les photos de chaque station l'une après l'autre, pour rester dans les limites de l'IA et garder un rapport bien organisé.
-                  </div>
-
-                  <button onClick={demarrerWizard}
-                    style={{ width: "100%", padding: "1rem", background: "linear-gradient(135deg, #1e3a5f, #2d6a9f)", color: "white", border: "none", borderRadius: "10px", fontSize: "1rem", fontWeight: "600", cursor: "pointer", letterSpacing: "0.3px" }}>
-                    ▶️ Commencer l'analyse
-                  </button>
-                </div>
-              </>
-            )}
-
-            {/* ====================================================
-                ÉTAPE 2 — WIZARD STATION PAR STATION
-            ==================================================== */}
-            {etapeAnalyse === "wizard" && stationActuelle && (
-              <div>
-                {/* Indicateur de progression */}
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.8rem" }}>
-                  <h2 style={{ color: "#1e3a5f", fontSize: "1.3rem", fontWeight: "800", margin: 0 }}>
-                    Station {indexStation + 1} / {stationsListe.length}
-                  </h2>
-                  <span style={{ fontSize: "0.85rem", color: "#6b7280", fontWeight: "600" }}>
-                    {Object.keys(stationsAnalysees).length} station(s) analysée(s)
-                  </span>
-                </div>
-
-                {/* Barre de progression */}
-                <div style={{ display: "flex", gap: "4px", marginBottom: "1.2rem" }}>
-                  {stationsListe.map((nom, i) => {
-                    const estAnalysee = !!stationsAnalysees[nom];
-                    const estActuelle = i === indexStation;
-                    return (
-                      <div key={nom} onClick={() => allerVersStation(i)} title={nom}
-                        style={{
-                          flex: 1, height: "8px", borderRadius: "4px", cursor: "pointer",
-                          background: estActuelle ? "#1e3a5f" : estAnalysee ? "#16a34a" : "#e5e7eb"
-                        }} />
-                    );
-                  })}
-                </div>
-
-                {/* Avertissement rate limit si trop de photos cumulées */}
-                {totalPhotosCumulees >= SEUIL_ALERTE_PHOTOS && (
-                  <div style={{ background: "#fff7ed", border: "1px solid #fed7aa", padding: "0.9rem 1.1rem", borderRadius: "10px", color: "#c2410c", marginBottom: "1.2rem", fontSize: "0.85rem" }}>
-                    ⚠️ Vous approchez la limite de requêtes IA par minute ({totalPhotosCumulees} photos au total). L'analyse peut être un peu plus lente pour éviter les erreurs de saturation — c'est normal.
-                  </div>
-                )}
-
-                {/* Carte station */}
-                <div style={{ background: "white", borderRadius: "16px", padding: "2rem", boxShadow: "0 1px 4px rgba(0,0,0,0.08)", marginBottom: "1.5rem" }}>
-                  <h3 style={{ color: "#1e3a5f", fontSize: "1.15rem", fontWeight: "800", marginTop: 0, marginBottom: "1.2rem" }}>
-                    📸 Station : {stationActuelle}
-                  </h3>
-
-                  {/* Grille de photos + bouton ajouter */}
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))", gap: "0.6rem", marginBottom: "0.6rem" }}>
-                    {photosStationCourante.apercus.map((apercu, index) => (
-                      <div key={index} style={{ position: "relative" }}>
-                        <img src={apercu} alt={`Photo ${index + 1}`}
-                          style={{ width: "100%", height: "100px", objectFit: "cover", borderRadius: "8px", border: "2px solid #93c5fd" }} />
-                        <span style={{ position: "absolute", top: "4px", left: "4px", background: "rgba(30,58,95,0.85)", color: "white", borderRadius: "10px", padding: "0.1rem 0.4rem", fontSize: "0.7rem", fontWeight: "600" }}>
-                          {index + 1}
-                        </span>
-                        <button onClick={() => supprimerPhotoStation(index)}
-                          style={{ position: "absolute", top: "4px", right: "4px", background: "#dc2626", color: "white", border: "none", borderRadius: "50%", width: "20px", height: "20px", cursor: "pointer", fontSize: "0.7rem", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                          ✕
-                        </button>
-                      </div>
-                    ))}
-
-                    <div onClick={() => document.getElementById("fileInputStation").click()}
-                      style={{ height: "100px", border: "2px dashed #93c5fd", borderRadius: "8px", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", cursor: "pointer", background: "#f8faff", color: "#6b7280", gap: "0.3rem" }}>
-                      <span style={{ fontSize: "1.5rem" }}>+</span>
-                      <span style={{ fontSize: "0.75rem" }}>Ajouter</span>
-                    </div>
-                  </div>
-
-                  <input id="fileInputStation" type="file" accept="image/*" multiple onChange={handleImagesStation} style={{ display: "none" }} />
-
-                  {photosStationCourante.apercus.length === 0 && (
-                    <p style={{ color: "#6b7280", fontSize: "0.85rem", marginTop: "0.3rem", fontWeight: "500" }}>
-                      Prenez une ou plusieurs photos de cette station, ou passez-la si elle n'est pas dressée aujourd'hui.
-                    </p>
-                  )}
-
-                  {/* Résultat inline une fois la station analysée */}
-                  {stationsAnalysees[stationActuelle] && (() => {
-                    const r = stationsAnalysees[stationActuelle];
-                    const c = couleurStatut(r.statut);
-                    return (
-                      <div style={{ marginTop: "1rem", background: c.bg, borderRadius: "10px", padding: "0.9rem 1.1rem", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <div>
-                          <span style={{ color: c.color, fontWeight: "700" }}>{c.label}</span>
-                          <span style={{ color: "#374151", marginLeft: "0.6rem", fontSize: "0.9rem" }}>
-                            {r.presents} / {r.requis} élément(s) détecté(s)
-                          </span>
-                        </div>
-                        {r.moteur_utilise && (
-                          <span style={{ fontSize: "0.75rem", color: "#6b7280" }}>via {r.moteur_utilise}</span>
-                        )}
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                {/* Message d'erreur */}
-                {erreur && (
-                  <div style={{ background: "#fee2e2", border: "1px solid #fca5a5", padding: "1rem", borderRadius: "10px", color: "#dc2626", marginBottom: "1.5rem" }}>
-                    ⚠️ {erreur}
-                  </div>
-                )}
-
-                {/* Actions du wizard */}
-                <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
-                  <button onClick={stationPrecedente} disabled={indexStation === 0}
-                    style={btnAction("neutre", indexStation === 0)}>
-                    ⬅️ Précédent
-                  </button>
-
-                  {photosStationCourante.images.length === 0 ? (
-                    <button onClick={passerStation} style={btnAction("neutre", false)}>
-                      ⏭️ Passer cette station
-                    </button>
-                  ) : !stationsAnalysees[stationActuelle] ? (
-                    <button onClick={analyserStationCourante} disabled={chargementStation}
-                      style={{ ...btnAction("primaire", chargementStation), flex: 1 }}>
-                      {chargementStation ? "⏳ Analyse en cours..." : "🔍 Analyser cette station"}
-                    </button>
-                  ) : (
-                    <button onClick={stationSuivante} disabled={chargementFinalisation}
-                      style={{ ...btnAction("succes", chargementFinalisation), flex: 1 }}>
-                      {indexStation === stationsListe.length - 1
-                        ? (chargementFinalisation ? "⏳ Finalisation..." : "🏁 Terminer et voir le rapport")
-                        : "Suivant ➡️"}
-                    </button>
-                  )}
-
-                  {indexStation < stationsListe.length - 1 && Object.keys(stationsAnalysees).length > 0 && (
-                    <button onClick={finaliserAnalyse} disabled={chargementFinalisation}
-                      style={btnAction("neutre", chargementFinalisation)}>
-                      {chargementFinalisation ? "⏳ Finalisation..." : "🏁 Terminer maintenant"}
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* ====================================================
-                ÉTAPE 3 — RÉSULTATS
-            ==================================================== */}
-            {etapeAnalyse === "resultat" && resultat && (
-              <div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr auto auto auto", gap: "1rem", marginBottom: "1.5rem", alignItems: "stretch" }}>
-
-                  <div style={{ background: resultat.conformite_globale === "conforme" ? "#16a34a" : "#dc2626", padding: "1.2rem 1.5rem", borderRadius: "12px", color: "white" }}>
-                    <div style={{ fontSize: "1.3rem", fontWeight: "700" }}>
-                      {resultat.conformite_globale === "conforme" ? "✅ Conforme" : "❌ Non Conforme"}
-                    </div>
-                    <div style={{ fontSize: "2.5rem", fontWeight: "900", margin: "0.3rem 0" }}>
-                      {resultat.score_conformite}%
-                    </div>
-                    <div style={{ opacity: 0.85, fontSize: "0.82rem" }}>{resultat.observations}</div>
-                    <div style={{ opacity: 0.7, fontSize: "0.75rem", marginTop: "0.3rem" }}>
-                      {resultat.nb_photos_analysees} station(s) avec éléments détectés
-                    </div>
-                  </div>
-
-                  {stats && [
-                    { label: "Conformes",    value: stats.conformes,    color: "#16a34a", bg: "#dcfce7" },
-                    { label: "Insuffisants", value: stats.insuffisants, color: "#dc2626", bg: "#fee2e2" },
-                    { label: "En excès",     value: stats.exces,        color: "#ea580c", bg: "#ffedd5" },
-                  ].map((s, i) => (
-                    <div key={i} style={{ background: s.bg, borderRadius: "12px", padding: "1rem 1.5rem", textAlign: "center", minWidth: "90px" }}>
-                      <div style={{ fontSize: "2rem", fontWeight: "800", color: s.color }}>{s.value}</div>
-                      <div style={{ color: s.color, fontWeight: "600", fontSize: "0.82rem" }}>{s.label}</div>
-                    </div>
-                  ))}
-                </div>
-
-                <div style={{ display: "flex", gap: "0.6rem", marginBottom: "1.5rem" }}>
-                  <button onClick={exporterPDF}
-                    style={{ flex: 1, padding: "0.8rem", background: "linear-gradient(135deg, #1e3a5f, #2d6a9f)", color: "white", border: "none", borderRadius: "10px", fontSize: "0.95rem", fontWeight: "600", cursor: "pointer" }}>
-                    📄 Exporter en PDF
-                  </button>
-                  <button onClick={recommencerAnalyse}
-                    style={{ padding: "0.8rem 1.2rem", background: "#f1f5f9", color: "#374151", border: "1px solid #d1d5db", borderRadius: "10px", fontSize: "0.95rem", fontWeight: "600", cursor: "pointer" }}>
-                    🔍 Nouvelle analyse
-                  </button>
-                </div>
-
-                <div style={{ background: "white", borderRadius: "12px", overflow: "hidden", boxShadow: "0 1px 4px rgba(0,0,0,0.08)" }}>
-                  <div style={{ padding: "1rem 1.5rem", background: "#1e3a5f", color: "white" }}>
-                    <h3 style={{ margin: 0, fontSize: "1rem" }}>📊 Détail par station</h3>
-                  </div>
-                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.88rem" }}>
-                    <thead>
-                      <tr style={{ background: "#f8faff" }}>
-                        {["Station", "Présents", "Requis", "Manquants", "Supplémentaires", "Statut"].map(h => (
-                          <th key={h} style={{ padding: "0.8rem 1rem", textAlign: "center", color: "#374151", fontWeight: "600", fontSize: "0.82rem", borderBottom: "2px solid #e5e7eb" }}>{h}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {resultat.stations.map((station, index) => {
-                        const s = couleurStatut(station.statut);
-                        return (
-                          <tr key={index} style={{ background: index % 2 === 0 ? "white" : "#fafbfc", borderBottom: "1px solid #f3f4f6" }}>
-                            <td style={{ padding: "0.7rem 1rem", fontWeight: "500", color: "#1f2937" }}>{station.nom}</td>
-                            <td style={{ padding: "0.7rem", textAlign: "center", fontWeight: "700", color: "#1e3a5f" }}>{station.presents}</td>
-                            <td style={{ padding: "0.7rem", textAlign: "center", color: "#6b7280" }}>{station.requis}</td>
-                            <td style={{ padding: "0.7rem", textAlign: "center", color: station.manquants > 0 ? "#dc2626" : "#6b7280", fontWeight: station.manquants > 0 ? "700" : "400" }}>{station.manquants}</td>
-                            <td style={{ padding: "0.7rem", textAlign: "center", color: station.supplementaires > 0 ? "#ea580c" : "#6b7280", fontWeight: station.supplementaires > 0 ? "700" : "400" }}>{station.supplementaires}</td>
-                            <td style={{ padding: "0.7rem", textAlign: "center" }}>
-                              <span style={{ background: s.bg, color: s.color, padding: "0.25rem 0.75rem", borderRadius: "20px", fontSize: "0.78rem", fontWeight: "700" }}>
-                                {s.label}
-                              </span>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </div>
         )}
       </div>
 
       {/* --------------------------------------------------------
-          MODAL DÉTAIL D'UNE ANALYSE (icône 👁️) — inchangée
+          MODAL DÉTAIL — Vue détaillée d'une analyse historique
       -------------------------------------------------------- */}
       {analyseDetail && (
-        <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000 }}
+        <div
+          style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(15,23,42,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000 }}
           onClick={() => setAnalyseDetail(null)}>
-          <div style={{ background: "white", borderRadius: "16px", padding: "2rem", maxWidth: "800px", width: "90%", maxHeight: "80vh", overflow: "auto" }}
+          <div
+            style={{ background: "white", borderRadius: "14px", padding: "1.8rem", maxWidth: "800px", width: "90%", maxHeight: "80vh", overflow: "auto" }}
             onClick={e => e.stopPropagation()}>
 
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem" }}>
+            {/* En-tête modal */}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.3rem" }}>
               <div>
-                <h3 style={{ margin: 0, color: "#1e3a5f" }}>
-                  Analyse #{analyseDetail.id} — {analyseDetail.date} à {analyseDetail.heure}
-                </h3>
-                <p style={{ margin: "0.3rem 0 0", color: "#6b7280", fontSize: "0.9rem" }}>
-                  {analyseDetail.type_buffet === "petit-dejeuner" ? "Petit-déjeuner" :
-                    analyseDetail.type_buffet === "dejeuner" ? "Déjeuner" : "Dîner"} •
-                  {"⭐".repeat(parseInt(analyseDetail.etoiles))}
+                <h3 style={{ margin: 0, color: COLORS.slate900, fontSize: "1rem" }}>Analyse #{analyseDetail.id} — {analyseDetail.date}</h3>
+                <p style={{ margin: "0.25rem 0 0", color: COLORS.slate500, fontSize: "0.82rem" }}>
+                  {analyseDetail.type_buffet} • {analyseDetail.etoiles} étoiles • Score : <strong>{analyseDetail.score_conformite}%</strong>
                 </p>
               </div>
               <button onClick={() => setAnalyseDetail(null)}
-                style={{ background: "#f1f5f9", border: "none", borderRadius: "8px", padding: "0.5rem 1rem", cursor: "pointer", fontSize: "1rem" }}>
-                ✕ Fermer
+                style={{ background: COLORS.slate100, border: "none", borderRadius: "8px", padding: "0.45rem 0.9rem", cursor: "pointer", fontSize: "0.82rem" }}>
+                Fermer
               </button>
             </div>
 
-            <div style={{ background: analyseDetail.conformite === "conforme" ? "#dcfce7" : "#fee2e2", padding: "0.8rem 1rem", borderRadius: "8px", marginBottom: "1rem", color: analyseDetail.conformite === "conforme" ? "#16a34a" : "#dc2626", fontWeight: "600" }}>
-              {analyseDetail.conformite === "conforme" ? "✅ Conforme" : "❌ Non conforme"} — {analyseDetail.observations}
-            </div>
-
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.88rem" }}>
+            {/* Tableau détaillé dans la modal */}
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
               <thead>
-                <tr style={{ background: "#1e3a5f", color: "white" }}>
-                  {["Station", "Présents", "Requis", "Manquants", "Supplémentaires", "Statut"].map(h => (
-                    <th key={h} style={{ padding: "0.7rem 0.8rem", textAlign: "center", fontWeight: "600", fontSize: "0.82rem" }}>{h}</th>
+                <tr style={{ background: COLORS.navy, color: "white" }}>
+                  {["Station", "Présents", "Requis", "Manquants", "Statut"].map(h => (
+                    <th key={h} style={{ padding: "0.65rem 0.75rem", textAlign: "center", fontWeight: "600" }}>{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -1047,14 +1212,13 @@ function App() {
                 {analyseDetail.stations.map((station, index) => {
                   const s = couleurStatut(station.statut);
                   return (
-                    <tr key={index} style={{ background: index % 2 === 0 ? "white" : "#fafbfc", borderBottom: "1px solid #f3f4f6" }}>
-                      <td style={{ padding: "0.6rem 0.8rem", fontWeight: "500" }}>{station.nom}</td>
-                      <td style={{ padding: "0.6rem", textAlign: "center", fontWeight: "700", color: "#1e3a5f" }}>{station.presents}</td>
-                      <td style={{ padding: "0.6rem", textAlign: "center", color: "#6b7280" }}>{station.requis}</td>
-                      <td style={{ padding: "0.6rem", textAlign: "center", color: station.manquants > 0 ? "#dc2626" : "#6b7280", fontWeight: station.manquants > 0 ? "700" : "400" }}>{station.manquants}</td>
-                      <td style={{ padding: "0.6rem", textAlign: "center", color: station.supplementaires > 0 ? "#ea580c" : "#6b7280" }}>{station.supplementaires}</td>
-                      <td style={{ padding: "0.6rem", textAlign: "center" }}>
-                        <span style={{ background: s.bg, color: s.color, padding: "0.2rem 0.6rem", borderRadius: "20px", fontSize: "0.78rem", fontWeight: "700" }}>
+                    <tr key={index} style={{ background: index % 2 === 0 ? "white" : COLORS.slate50, borderBottom: `1px solid ${COLORS.slate100}` }}>
+                      <td style={{ padding: "0.55rem 0.75rem", fontWeight: "500" }}>{station.nom}</td>
+                      <td style={{ padding: "0.55rem", textAlign: "center", fontWeight: "700", color: COLORS.navy }}>{station.presents}</td>
+                      <td style={{ padding: "0.55rem", textAlign: "center", color: COLORS.slate500 }}>{station.requis}</td>
+                      <td style={{ padding: "0.55rem", textAlign: "center", color: station.manquants > 0 ? COLORS.red : COLORS.slate500 }}>{station.manquants}</td>
+                      <td style={{ padding: "0.55rem", textAlign: "center" }}>
+                        <span style={{ background: s.bg, color: s.color, padding: "0.2rem 0.55rem", borderRadius: "20px", fontSize: "0.72rem", fontWeight: "700" }}>
                           {s.label}
                         </span>
                       </td>

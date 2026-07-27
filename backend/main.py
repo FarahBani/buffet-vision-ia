@@ -1,18 +1,22 @@
 # ============================================================
-# MAIN.PY — Backend FastAPI — Buffet Vision IA
+# MAIN.PY — Backend FastAPI — Buffet Vision IA v2
 # ============================================================
-# Modifications v2 :
-# - Migration gemini-2.0-flash → gemini-3.5-flash
-# - Nouvel endpoint /analyser-station (par station)
-# - Throttling intégré (6s entre appels)
-# - Thinking budget désactivé pour Gemini 3.5
+# Endpoints :
+#   POST /analyser-station  → Analyse un groupe de stations
+#   POST /finaliser-analyse → Sauvegarde l'analyse complète
+#   POST /analyser          → Ancien mode (compatibilité)
+#   GET  /historique        → Récupère l'historique filtré
+#   DELETE /historique/{id} → Supprime une analyse
 # ============================================================
 
-import re
-import base64
-import json
-import os
-import asyncio                                      # Pour le throttling (attente entre appels)
+# ------------------------------------------------------------
+# IMPORTS
+# ------------------------------------------------------------
+import re                        # Nettoyage balises <think> de Qwen
+import base64                    # Encodage images pour Groq
+import json                      # Manipulation JSON
+import os                        # Variables d'environnement
+import asyncio                   # Throttling entre appels IA
 from datetime import datetime
 from fastapi import FastAPI, File, UploadFile, Form, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,6 +33,7 @@ client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 app = FastAPI(title="Buffet Vision IA")
 init_db()
 
+# Autoriser le frontend React à communiquer avec ce backend
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
@@ -38,6 +43,7 @@ app.add_middleware(
 
 # ============================================================
 # STANDARDS DE RÉFÉRENCE
+# Nombre d'éléments requis par station, type et classement
 # ============================================================
 STANDARDS = {
     "petit-dejeuner": {
@@ -50,7 +56,8 @@ STANDARDS = {
             "Cake": 3, "Pain toast": 2, "Oeufs à la coque": 2,
             "Saucisse": 1, "Crêpes/Gaufres/Pancake": 3, "Sorgho": 1,
             "Fruits séchés": 4, "Coin tunisien": 4, "Entrées chaudes": 4,
-            "Show cooking": 1, "Sandwich corner": 1
+            "Show cooking": 1, "Sandwich corner": 1, "Compotes": 0,
+            "Salades composées": 0
         },
         "5": {
             "Charcuterie": 6, "Fromage": 5, "Confiture": 5,
@@ -72,7 +79,8 @@ STANDARDS = {
             "Pizza": 3, "Pâtes": 2, "Salades crudités": 8,
             "Salades composées": 8, "Assaisonnements salades": 5,
             "Condiments": 8, "Fruits": 4, "Pain": 3,
-            "Enfant": 3, "Pâtisserie": 9, "Sandwich corner": 1
+            "Enfant": 3, "Pâtisserie": 9, "Sandwich corner": 1,
+            "Découpage": 0
         },
         "5": {
             "Soupes": 2, "Entrées chaudes": 4, "Suites": 3,
@@ -81,7 +89,8 @@ STANDARDS = {
             "Pizza": 3, "Pâtes": 3, "Salades crudités": 8,
             "Salades composées": 8, "Assaisonnements salades": 7,
             "Condiments": 8, "Fruits": 4, "Pain": 4,
-            "Enfant": 3, "Pâtisserie": 12, "Sandwich corner": 1
+            "Enfant": 3, "Pâtisserie": 12, "Sandwich corner": 1,
+            "Découpage": 0
         }
     },
     "diner": {
@@ -92,7 +101,8 @@ STANDARDS = {
             "Pizza": 4, "Pâtes": 2, "Salades crudités": 8,
             "Salades composées": 10, "Assaisonnements salades": 5,
             "Condiments": 8, "Miroirs": 1, "Fruits": 5,
-            "Pain": 4, "Enfant": 3, "Pâtisserie": 10, "Sandwich corner": 1
+            "Pain": 4, "Enfant": 3, "Pâtisserie": 10, "Sandwich corner": 1,
+            "Fromage": 0
         },
         "5": {
             "Soupes": 2, "Entrées chaudes": 4, "Suites": 3,
@@ -107,37 +117,38 @@ STANDARDS = {
 }
 
 # ============================================================
-# FONCTION : CONSTRUIRE LE PROMPT PAR STATION
-# Plus ciblé que le prompt global — l'IA sait exactement
-# quelle station elle doit analyser
+# FONCTION : CONSTRUIRE LE PROMPT POUR UN GROUPE DE STATIONS
+# L'IA sait exactement quelles stations analyser dans la photo
 # ============================================================
-def construire_prompt_station(nom_station: str, requis: int) -> str:
+def construire_prompt_groupe(stations_liste: list, standard: dict) -> str:
+    lignes = "\n".join([
+        f"- {s} : {standard.get(s, 0)} elements required"
+        for s in stations_liste
+    ])
     return f"""You are a hotel buffet quality control expert in Tunisia.
 
-You are analyzing ONLY the "{nom_station}" station of a buffet.
-The standard requires {requis} distinct elements for this station.
+You are analyzing a buffet photo containing these stations:
+{lignes}
 
-Look carefully at this photo and count ONLY the elements belonging
-to the "{nom_station}" station.
+For each station listed above, count the number of distinct elements visible.
+A station with 0 visible elements should have presents = 0.
 
 Reply ONLY in JSON, no thinking, no explanation:
 {{
-  "nom": "{nom_station}",
-  "presents": 3,
-  "requis": {requis},
-  "manquants": 0,
-  "supplementaires": 0,
-  "statut": "conforme",
-  "observations": "brief remark about this station"
+  "stations": [
+    {{"nom": "Fromage", "presents": 4, "observations": "4 types of cheese visible"}},
+    {{"nom": "Charcuterie", "presents": 3, "observations": "3 types of cold cuts"}}
+  ]
 }}
 
-statut values: conforme (presents >= requis), insuffisant (presents < requis), exces (presents > requis).
-IMPORTANT: Reply with JSON only, no text before or after.
+IMPORTANT:
+- Include ALL stations listed above in your response, even if presents = 0
+- Reply with JSON only, no text before or after
 """
 
 # ============================================================
 # FONCTION : CONSTRUIRE LE PROMPT GLOBAL (ancien mode)
-# Conservé pour compatibilité avec /analyser
+# Conservé pour compatibilité avec l'endpoint /analyser
 # ============================================================
 def construire_prompt(type_buffet: str, etoiles: str) -> str:
     standard = STANDARDS.get(type_buffet, {}).get(etoiles, {})
@@ -151,7 +162,6 @@ Standard required for {type_buffet} {etoiles} stars buffet:
 
 Look carefully at this buffet photo.
 For each visible station, count the number of elements present.
-Compare with the standard above.
 
 Reply ONLY in JSON, no thinking, no explanation:
 {{
@@ -201,28 +211,27 @@ def nettoyer_et_parser_json(texte: str) -> dict:
     return json.loads(texte_propre)
 
 # ============================================================
-# FONCTION : APPEL IA UNIQUE (Gemini + fallback Groq)
-# Utilisée par les deux endpoints
+# FONCTION : APPEL IA (Gemini 3.5 Flash + fallback Groq/Qwen)
+# Utilisée par tous les endpoints d'analyse
 # ============================================================
 async def appeler_ia(contenu: bytes, prompt: str) -> tuple[str, str]:
     """
     Retourne (texte_reponse, moteur_utilise)
-    moteur_utilise : "gemini" ou "groq"
+    Essaie Gemini 3.5 Flash en priorité, Groq/Qwen en fallback
     """
-    # TENTATIVE 1 : Gemini 3.5 Flash
+    # TENTATIVE 1 : Gemini 3.5 Flash (prioritaire, plus précis)
     try:
         from google import genai
         from google.genai import types
 
         gemini_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
         response = gemini_client.models.generate_content(
-            model="gemini-3.5-flash",   # ← Migration 2.0 → 2.5
+            model="gemini-3.5-flash",
             contents=[
                 types.Part.from_bytes(data=contenu, mime_type="image/jpeg"),
                 prompt,
             ],
-            # Désactiver le thinking budget pour limiter la conso de tokens
-            # sur une tâche d'extraction JSON simple
+            # Désactiver le thinking pour limiter la conso de tokens
             config=types.GenerateContentConfig(
                 thinking_config=types.ThinkingConfig(thinking_budget=0)
             )
@@ -232,7 +241,7 @@ async def appeler_ia(contenu: bytes, prompt: str) -> tuple[str, str]:
     except Exception as e:
         print(f"⚠️ Gemini indisponible ({str(e)[:60]}) → Groq/Qwen")
 
-    # TENTATIVE 2 : Groq + Qwen (fallback)
+    # TENTATIVE 2 : Groq + Qwen3.6 27B (fallback automatique)
     image_base64 = base64.b64encode(contenu).decode("utf-8")
     response = client.chat.completions.create(
         model="qwen/qwen3.6-27b",
@@ -246,108 +255,116 @@ async def appeler_ia(contenu: bytes, prompt: str) -> tuple[str, str]:
                 {"type": "text", "text": prompt}
             ]
         }],
-        temperature=0.1,
-        max_tokens=4000
+        temperature=0.1,   # Basse température = réponses cohérentes
+        max_tokens=4000    # Suffisant pour tous les groupes de stations
     )
     return response.choices[0].message.content, "groq"
 
 # ============================================================
-# ENDPOINT 1 : ANALYSER UNE STATION (nouveau — wizard)
+# ENDPOINT 1 : ANALYSER UN GROUPE DE STATIONS (wizard)
 # POST /analyser-station
-# Reçoit les photos d'UNE seule station
-# Appelé au fil de l'eau depuis le wizard frontend
+# Reçoit les photos d'un groupe + liste des stations du groupe
+# Retourne les résultats pour chaque station du groupe
 # ============================================================
 @app.post("/analyser-station")
 async def analyser_station(
-    images: list[UploadFile] = File(...),   # Photos de cette station uniquement
+    images: list[UploadFile] = File(...),
     type_buffet: str = Form(...),
     etoiles: str = Form(...),
-    nom_station: str = Form(...),           # Nom de la station analysée
+    stations_groupe: str = Form(...),  # JSON liste des stations du groupe
 ):
-    # Récupérer le nombre requis pour cette station
+    stations_liste = json.loads(stations_groupe)
     standard = STANDARDS.get(type_buffet, {}).get(etoiles, {})
-    requis = standard.get(nom_station, 0)
 
-    # Construire le prompt ciblé sur cette station
-    prompt = construire_prompt_station(nom_station, requis)
+    # Construire le prompt ciblé sur ce groupe de stations
+    prompt = construire_prompt_groupe(stations_liste, standard)
 
-    print(f"📸 Analyse station '{nom_station}' ({len(images)} photo(s))...")
+    print(f"📸 Analyse groupe {stations_liste} ({len(images)} photo(s))...")
 
-    # Analyser chaque photo et garder le maximum
-    meilleur_presents = 0
-    meilleure_observation = ""
+    # Initialiser les meilleurs résultats pour chaque station du groupe
+    meilleurs_presents = {s: 0 for s in stations_liste}
+    meilleures_observations = {s: "" for s in stations_liste}
     moteur_final = None
 
+    # Analyser chaque photo et garder le maximum par station
     for i, image in enumerate(images):
         contenu = await image.read()
-
         try:
             texte, moteur = await appeler_ia(contenu, prompt)
             moteur_final = moteur
-
             resultat = nettoyer_et_parser_json(texte)
-            presents = resultat.get("presents", 0)
 
-            # Garder le maximum détecté sur toutes les photos
-            if presents > meilleur_presents:
-                meilleur_presents = presents
-                meilleure_observation = resultat.get("observations", "")
+            # Pour chaque station détectée, garder le maximum
+            for station in resultat.get("stations", []):
+                nom = station.get("nom", "")
+                presents = station.get("presents", 0)
+                if nom in meilleurs_presents and presents > meilleurs_presents[nom]:
+                    meilleurs_presents[nom] = presents
+                    meilleures_observations[nom] = station.get("observations", "")
 
-            print(f"  ✅ Photo {i+1} : {presents} élément(s) détecté(s)")
+            print(f"  ✅ Photo {i+1} analysée ({moteur})")
 
         except Exception as e:
             print(f"  ❌ Photo {i+1} échouée : {e}")
             continue
 
-        # Throttling : attendre 6s entre chaque appel IA
-        # pour rester sous ~10 RPM de Gemini
+        # Throttling : 6 secondes entre chaque appel pour rester sous 10 RPM
         if i < len(images) - 1:
             await asyncio.sleep(6)
 
-    # Calculer le statut final
-    if meilleur_presents >= requis:
-        statut = "conforme"
-        manquants = 0
-        supplementaires = meilleur_presents - requis
-    else:
-        statut = "insuffisant"
-        manquants = requis - meilleur_presents
-        supplementaires = 0
+    # Construire les résultats finaux pour chaque station du groupe
+    resultats = []
+    for nom_station in stations_liste:
+        requis = standard.get(nom_station, 0)
+        presents = meilleurs_presents.get(nom_station, 0)
 
-    # Retourner le résultat de cette station
-    return {
-        "nom": nom_station,
-        "presents": meilleur_presents,
-        "requis": requis,
-        "manquants": manquants,
-        "supplementaires": supplementaires,
-        "statut": statut,
-        "observations": meilleure_observation,
-        "moteur_utilise": moteur_final
-    }
+        # Calculer statut, manquants et supplémentaires
+        if presents >= requis:
+            statut = "conforme"
+            manquants = 0
+            supplementaires = presents - requis
+        else:
+            statut = "insuffisant"
+            manquants = requis - presents
+            supplementaires = 0
+
+        resultats.append({
+            "nom": nom_station,
+            "presents": presents,
+            "requis": requis,
+            "manquants": manquants,
+            "supplementaires": supplementaires,
+            "statut": statut,
+            "observations": meilleures_observations.get(nom_station, ""),
+            "moteur_utilise": moteur_final
+        })
+
+    return resultats
 
 # ============================================================
-# ENDPOINT 2 : FINALISER L'ANALYSE COMPLÈTE
+# ENDPOINT 2 : FINALISER L'ANALYSE COMPLÈTE (wizard)
 # POST /finaliser-analyse
 # Reçoit toutes les stations analysées depuis le frontend
-# Calcule la conformité globale et sauvegarde en BDD
+# Complète les stations manquantes et sauvegarde en BDD
 # ============================================================
 @app.post("/finaliser-analyse")
 async def finaliser_analyse(
     type_buffet: str = Form(...),
     etoiles: str = Form(...),
-    stations_json: str = Form(...),   # JSON stringifié des stations analysées
+    stations_json: str = Form(...),  # JSON des stations déjà analysées
     db: Session = Depends(get_db)
 ):
     stations = json.loads(stations_json)
     standard = STANDARDS.get(type_buffet, {}).get(etoiles, {})
 
-    # Compléter avec les stations sautées (non photographiées)
+    # Indexer les stations analysées par leur nom
     stations_par_nom = {s["nom"]: s for s in stations}
-    stations_completes = []
 
+    # Compléter avec les stations non photographiées (sautées)
+    stations_completes = []
     for nom_station, requis in standard.items():
         if nom_station in stations_par_nom:
+            # Station analysée → utiliser le résultat
             stations_completes.append(stations_par_nom[nom_station])
         else:
             # Station sautée → insuffisant par défaut
@@ -361,7 +378,7 @@ async def finaliser_analyse(
                 "observations": "Station non photographiée"
             })
 
-    # Calcul conformité et score
+    # Calcul conformité globale et score
     non_conformes = [s for s in stations_completes if s["statut"] != "conforme"]
     conformite = "conforme" if len(non_conformes) == 0 else "non conforme"
 
@@ -369,6 +386,7 @@ async def finaliser_analyse(
     nb_conformes = len([s for s in stations_completes if s["statut"] == "conforme"])
     score = round((nb_conformes / total) * 100, 1) if total > 0 else 0
 
+    # Fusionner les observations (ignorer les stations non photographiées)
     observations = " | ".join([
         s.get("observations", "") for s in stations_completes
         if s.get("observations") and s.get("observations") != "Station non photographiée"
@@ -423,7 +441,7 @@ async def analyser_buffet(
             moteur_final = moteur
             resultat = nettoyer_et_parser_json(texte)
             tous_resultats.append(resultat)
-            print(f"✅ Photo {i+1} parsée avec succès ({moteur})")
+            print(f"✅ Photo {i+1} parsée ({moteur})")
         except Exception as e:
             print(f"❌ Erreur photo {i+1} : {e}")
             continue
@@ -435,7 +453,7 @@ async def analyser_buffet(
     if not tous_resultats:
         return {"erreur": "Aucune photo n'a pu être analysée. Réessayez."}
 
-    # Fusion par maximum
+    # Fusion par maximum par station
     stations_fusionnees = {}
     for resultat in tous_resultats:
         for station in resultat.get("stations", []):
@@ -444,7 +462,7 @@ async def analyser_buffet(
             if nom not in stations_fusionnees or presents > stations_fusionnees[nom]["presents"]:
                 stations_fusionnees[nom] = station
 
-    # Compléter avec le standard
+    # Compléter avec le standard complet
     stations_completes = []
     for nom_station, requis in standard.items():
         if nom_station in stations_fusionnees:
@@ -492,7 +510,7 @@ async def analyser_buffet(
 
 # ============================================================
 # ENDPOINT 4 : RÉCUPÉRER L'HISTORIQUE
-# GET /historique
+# GET /historique — Avec filtres optionnels
 # ============================================================
 @app.get("/historique")
 def get_historique(
@@ -503,6 +521,7 @@ def get_historique(
     db: Session = Depends(get_db)
 ):
     query = db.query(Analyse)
+
     if type_buffet:
         query = query.filter(Analyse.type_buffet == type_buffet)
     if conformite:
